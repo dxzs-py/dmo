@@ -725,3 +725,49 @@ class SessionManager:
                     f"[SessionManager] 挂起 watchdog 检查异常: "
                     f"thread_id={getattr(executor, 'thread_id', '?')}"
                 )
+"""
+SessionManager（FastAPI 进程内单例）
+
+  ┌── lifecycle ──────────────────────────────────┐
+  │  start()                                      │
+  │    ├─ register_main_loop()                    │
+  │    ├─ Redis 连接 + psubscribe                 │
+  │    ├─ 启动 _subscription_loop ──────────────┐ │
+  │    ├─ recover_unfinished()                  │ │
+  │    │    ├─ scan ResearchTask(RUNNING/AWAIT) │ │
+  │    │    ├─ scan ResearchTask(PENDING 超时)   │ │
+  │    │    ├─ start_session() × N              │ │
+  │    │    └─ _recover_chat_approvals()        │ │
+  │    │         └─ start_session() × N         │ │
+  │    └─ 启动 _recovery_sweep_loop ─────────────┐│
+  │                                              ││
+  │  shutdown()                                  ││
+  │    ├─ 取消 _subscription_task ───────────────┘│
+  │    ├─ 取消 _recovery_sweep_task ─────────────┘│
+  │    ├─ executor.stop() × N ───→ remove_session │
+  │    └─ 关闭 PubSub / Redis                     │
+  └───────────────────────────────────────────────┘
+
+  ┌── signal subscription ─────────────────────┐
+  │  _subscription_loop (无限循环)              │
+  │    ├─ async for message in pubsub.listen()  │
+  │    └─ _dispatch_signal(channel, data)       │
+  │         ├─ start   → start_session()        │
+  │         ├─ stop    → stop_session()         │
+  │         │    └─ _fallback_cancel_research_task()
+  │         └─ approve → on_approval_signal()   │
+  │              ├─ 子代理 → _resume_subagent_from_signal()
+  │              └─ 主代理 → executor.on_approval_signal()
+  │
+  │  _reconnect_subscription
+  │    ├─ 重建 PubSub → psubscribe
+  │    └─ recover_unfinished()
+  └────────────────────────────────────────────┘
+
+  ┌── recovery sweep ──────────────────────────┐
+  │  _recovery_sweep_loop (每 60s)              │
+  │    ├─ recover_unfinished()                 │
+  │    └─ _enforce_suspended_watchdog()         │
+  │         └─ executor.enforce_suspended_timeout()
+  └─────────────────────────────────────────────┘
+"""
