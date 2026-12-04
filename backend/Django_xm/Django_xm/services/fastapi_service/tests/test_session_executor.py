@@ -24,7 +24,11 @@ import django
 
 django.setup()
 
-from Django_xm.services.fastapi_service.session_executor import SessionExecutor
+from Django_xm.services.fastapi_service.session_executor import (
+    ChatSessionExecutor,
+    ResearchSessionExecutor,
+    SessionExecutor,
+)
 from Django_xm.services.fastapi_service.session_manager import SessionManager
 
 _MODULE = "Django_xm.services.fastapi_service.session_executor"
@@ -239,7 +243,7 @@ class TestRunCleanup(unittest.TestCase):
         )
         stack.enter_context(
             mock.patch.object(
-                SessionExecutor,
+                ResearchSessionExecutor,
                 "_build_agent",
                 new_callable=mock.AsyncMock,
                 return_value=mock.Mock(),
@@ -251,7 +255,7 @@ class TestRunCleanup(unittest.TestCase):
     def test_success_cleans_up(self):
         async def _case():
             ex = _make_executor()
-            handle = mock.patch.object(SessionExecutor, "_handle_result", new_callable=mock.AsyncMock)
+            handle = mock.patch.object(ResearchSessionExecutor, "_handle_result", new_callable=mock.AsyncMock)
             with self._patch_run_deps(), handle, mock.patch(
                 f"{_MODULE}.execute_research_async", new_callable=mock.AsyncMock, return_value=_result()
             ):
@@ -264,7 +268,7 @@ class TestRunCleanup(unittest.TestCase):
         async def _case():
             ex = _make_executor()
             with self._patch_run_deps(), mock.patch.object(
-                SessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
             ) as handle, mock.patch(
                 f"{_MODULE}.execute_research_async", new_callable=mock.AsyncMock, side_effect=RuntimeError("boom")
             ):
@@ -279,7 +283,7 @@ class TestRunCleanup(unittest.TestCase):
         async def _case():
             ex = _make_executor()
             with self._patch_run_deps(), mock.patch.object(
-                SessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
             ) as handle, mock.patch(
                 f"{_MODULE}.execute_research_async",
                 new_callable=mock.AsyncMock,
@@ -300,7 +304,7 @@ class TestRunCleanup(unittest.TestCase):
             with mock.patch(f"{_MODULE}._update_task_status", new_callable=mock.AsyncMock), mock.patch.object(
                 SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock
             ), mock.patch.object(
-                SessionExecutor, "_build_agent", new_callable=mock.AsyncMock, return_value=mock.Mock()
+                ResearchSessionExecutor, "_build_agent", new_callable=mock.AsyncMock, return_value=mock.Mock()
             ), mock.patch(
                 f"{_MODULE}.execute_research_async", side_effect=_never_returns
             ), mock.patch.object(
@@ -546,7 +550,7 @@ class TestSessionManager(unittest.TestCase):
             ex._suspended_since = time.monotonic() - 9999
             manager = ex.manager
             with mock.patch.object(
-                SessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
             ) as fail_mock, mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ):
@@ -582,7 +586,7 @@ class TestSessionManager(unittest.TestCase):
             ex._suspended = True
             ex._suspended_since = time.monotonic() - 9999
             with mock.patch.object(
-                SessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
             ), mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ):
@@ -641,7 +645,7 @@ class TestResearchResumeBaseline(unittest.TestCase):
         qs.filter.return_value = qs
         qs.first.return_value = task
         with mock.patch("Django_xm.apps.research.models.ResearchTask.objects", qs):
-            baseline = SessionExecutor._load_research_resume_baseline("t1")
+            baseline = ResearchSessionExecutor._load_research_resume_baseline("t1")
 
         self.assertEqual(set(baseline["tool_entries"].keys()), {"c1", "c3"})
         self.assertEqual(baseline["tool_entries"]["c1"]["subagent_thread_id"], "sa1")
@@ -659,7 +663,7 @@ class TestResearchResumeBaseline(unittest.TestCase):
         qs.filter.return_value = qs
         qs.first.return_value = None
         with mock.patch("Django_xm.apps.research.models.ResearchTask.objects", qs):
-            baseline = SessionExecutor._load_research_resume_baseline("t1")
+            baseline = ResearchSessionExecutor._load_research_resume_baseline("t1")
         self.assertEqual(baseline, {})
 
     def test_inject_research_resume_baseline_fills_empty_adapter(self):
@@ -739,12 +743,12 @@ class TestResumeModeNoBatchFailSafe(unittest.TestCase):
         async def _case():
             ex = _make_executor(params={"resume_mode": True})
             with TestRunCleanup._patch_run_deps(self), mock.patch.object(
-                SessionExecutor,
+                ResearchSessionExecutor,
                 "_wait_for_initial_batch",
                 new_callable=mock.AsyncMock,
                 return_value={},
             ), mock.patch.object(
-                SessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_failure", new_callable=mock.AsyncMock
             ) as handle, mock.patch(
                 f"{_MODULE}.execute_research_async", new_callable=mock.AsyncMock
             ) as execute:
@@ -763,14 +767,14 @@ class TestResumeModeNoBatchFailSafe(unittest.TestCase):
             ex = _make_executor(params={"resume_mode": True})
             full = {"r1": {"t1": True}}
             with TestRunCleanup._patch_run_deps(self), mock.patch.object(
-                SessionExecutor,
+                ResearchSessionExecutor,
                 "_wait_for_initial_batch",
                 new_callable=mock.AsyncMock,
                 return_value=full,
             ), mock.patch.object(
-                SessionExecutor, "_inject_research_resume_baseline", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_inject_research_resume_baseline", new_callable=mock.AsyncMock
             ), mock.patch.object(
-                SessionExecutor, "_handle_result", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_handle_result", new_callable=mock.AsyncMock
             ), mock.patch(
                 f"{_MODULE}.execute_research_async",
                 new_callable=mock.AsyncMock,
@@ -915,7 +919,7 @@ class TestChatInitialBatchWait(unittest.TestCase):
         qs = mock.Mock()
         qs.filter.return_value.exclude.return_value.order_by.return_value.values_list.return_value = rows
         with mock.patch("Django_xm.apps.approvals.models.Approval.objects", qs):
-            ids = SessionExecutor._list_chat_batch_ids("s1")
+            ids = ChatSessionExecutor._list_chat_batch_ids("s1")
         # order_by(-created_at) 最新在前：去重保序后 g1 在前；空 ID 过滤
         assert ids == ["g1", "g2"]
 

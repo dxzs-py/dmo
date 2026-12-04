@@ -13,23 +13,16 @@ on_interrupt 返回非空 decisions dict 时 adapter 自动重入执行。
 
 域拆分（E7/审计 §3.2-2）：
 - ``SessionExecutor``：共享基类（生命周期 / 挂起 watchdog / 审批信令 / 子代理
-  等待 fan-in / 共用清理）。保留 ``SessionExecutor`` 名字并经 ``__new__`` 工厂
-  按 ``session_type`` 返回域子类实例（历史构造点 ``SessionExecutor(session_type=...)``
-  与测试类级 patch 面 ``mock.patch.object(SessionExecutor, ...)`` 保持兼容）；
-- ``ResearchSessionExecutor``：research 域（研究执行分派 / 取消终态化级联 /
-  审批中断创建 / 业务等待挂起）；
+  等待 fan-in / 共用清理 / 通用实时状态发布）。保留 ``SessionExecutor`` 名字
+  并经 ``__new__`` 工厂按 ``session_type`` 返回域子类实例（历史构造点
+  ``SessionExecutor(session_type=...)`` 兼容）；
+- ``ResearchSessionExecutor``：research 域（研究执行 / 结果落库广播 / 恢复等待 /
+  审批中断 / 取消终态化级联 / 业务等待挂起 / Agent 物料装配薄委托）；
 - ``ChatSessionExecutor``：chat 域（chat 执行链分派 / 停止级联清理 / 恢复
-  等待与基线注入 / 业务等待挂起）。
+  等待与基线注入 / 业务等待挂起 / 批次静态读取）。
 
-归属说明：部分 research 域方法（``_run_research`` / ``_execute_and_handle`` /
-``_persist_research_progress`` / ``_handle_result`` / ``_handle_failure`` /
-``_wait_for_initial_batch`` / ``_inject_research_resume_baseline`` /
-``_load_research_resume_baseline``）与 chat 批次静态读取器
-（``_list_chat_batch_ids``）因测试类级 patch / 静态调用面（
-``mock.patch.object(SessionExecutor, ...)`` / ``SessionExecutor._static(...)``）
-锚定在基类——子类覆盖会 shadow 掉对基类属性的 patch 注入，故不强行下移
-（详见 E7 交付报告）。Agent 物料装配（原 ``_build_agent`` 主体）已下移
-``apps/research/services/agent_assembly.py``，基类仅留薄委托。
+域方法一律归属实际承载的子类；测试类级 patch / 静态调用须指向对应子类。
+Agent 物料装配主体位于 ``apps/research/services/agent_assembly.py``。
 """
 
 import asyncio
@@ -488,103 +481,6 @@ class SessionExecutor:
                 f"thread_id={self.thread_id}, graph_interrupt_id={graph_interrupt_id}"
             )
 
-    # ------------------------------------------------------------------
-    # research 恢复等待与结果处理（域归属 research；因测试类级 patch /
-    # 静态调用面锚定基类，不强行下移——子类覆盖会 shadow 掉对基类属性的
-    # mock.patch.object(SessionExecutor, ...) 注入，详见 E7 交付报告）
-    # ------------------------------------------------------------------
-    async def _wait_for_initial_batch(self) -> dict:
-        """恢复模式：等待首个全部决断的审批批次（服务重启后任务在等审批）。
-
-        返回该批次的 decisions（{langgraph_resume_id: {tool_call_id: bool}}）；
-        若任务不存在任何审批批次，返回空 dict——调用方（_run_research）按安全
-        终态处理（B5/F3：不得以空 HumanMessage 重入取代 checkpoint 的 pending
-        interrupt，也不得对悬空 tool_calls 的 checkpoint 伪造续跑）。
-        """
-        while True:
-            batch_ids = await sync_to_async(self._list_batch_ids)(self.thread_id)
-            if not batch_ids:
-                # 任务不存在任何审批批次：返回空 dict，由调用方安全终态化（B5/F3）
-                return {}
-            for gid in batch_ids:
-                decisions, all_resolved = await sync_to_async(collect_batch_decisions)(
-                    Approval.Source.DEEP_RESEARCH, self.thread_id, gid
-                )
-                if all_resolved and decisions:
-                    await sync_to_async(finalize_batch_approvals)(
-                        decisions, Approval.Source.DEEP_RESEARCH, self.thread_id
-                    )
-                    logger.info(
-                        f"[SessionExecutor] 恢复首个已决断批次: thread_id={self.thread_id}, "
-                        f"graph_interrupt_id={gid}"
-                    )
-                    return decisions
-            for gid in batch_ids:
-                await sync_to_async(self_heal_expired_approvals)(
-                    Approval.Source.DEEP_RESEARCH, self.thread_id, gid
-                )
-            # 所有批次均未决断：挂起等待审批信令（周期性轮询兜底）
-            event = asyncio.Event()
-            self._pending_events["__initial__"] = event
-            try:
-                await asyncio.wait_for(event.wait(), timeout=_BATCH_POLL_INTERVAL)
-            except TimeoutError:
-                pass
-            finally:
-                self._pending_events.pop("__initial__", None)
-
-    async def _handle_result(self, result, response_time: float) -> None:
-        thread_id = self.thread_id
-        if result.success:
-            logger.info(f"[SessionExecutor] 研究成功: thread_id={thread_id}")
-            await sync_to_async(finalize_research)(
-                thread_id,
-                result,
-                response_time,
-                sync_files=True,
-            )
-            await self._publish_status_change("completed", final_report=result.final_report)
-            await self._writeback_and_broadcast(
-                result.main_content or result.final_report,
-                success=True,
-                reasoning_content=result.reasoning,
-                subagent_contents=result.subagent_contents,
-                tool_entries=result.tool_entries,
-                final_report=result.final_report,
-            )
-            await self._schedule_sandbox_cleanup()
-            return
-
-        await self._handle_failure(result.error_message)
-
-    async def _handle_failure(self, error_message: str, error_code: str = "") -> None:
-        """研究失败终态（A1.4）：error_message 必须是用户可行动分类文案。
-
-        Args:
-            error_message: 用户面错误文案（调用方经 build_user_facing_error 分类，
-                或 runner 内部语义化文案；禁止传裸 str(exc)）。
-            error_code: 分类错误码（如 MODEL_CALL_ERROR），空字符串表示
-                内部语义化文案（无异常对象可分类），不透传到事件 payload。
-        """
-        thread_id = self.thread_id
-        logger.warning(f"[SessionExecutor] 研究失败: thread_id={thread_id}, error={error_message}")
-        try:
-            await _update_task_status(
-                thread_id, {"status": ResearchTaskStatus.FAILED, "error": error_message}
-            )
-            if error_code:
-                await self._publish_status_change(
-                    ResearchTaskStatus.FAILED, error=error_message, error_code=error_code
-                )
-            else:
-                await self._publish_status_change(ResearchTaskStatus.FAILED, error=error_message)
-        except Exception:
-            logger.exception(f"[SessionExecutor] 更新任务失败状态异常: {thread_id}")
-        await self._writeback_and_broadcast(
-            error_message, success=False, error_code=error_code
-        )
-        await self._schedule_sandbox_cleanup()
-
     async def _publish_status_change(self, status: str, **kw) -> None:
         """发布 status_change 实时事件（任务状态标签跨浏览器实时一致）。"""
         try:
@@ -599,59 +495,74 @@ class SessionExecutor:
         except Exception as e:
             logger.debug(f"[SessionExecutor] 发布状态变更事件失败（非致命）: {e}")
 
-    async def _writeback_and_broadcast(
-        self,
-        content: str,
-        *,
-        success: bool,
-        reasoning_content: str = "",
-        subagent_contents: dict | None = None,
-        tool_entries: dict | None = None,
-        final_report: str = "",
-        error_code: str = "",
-    ) -> None:
-        """回写 ChatMessage + 广播 stream_completed（聊天深度研究场景）。
+    # ------------------------------------------------------------------
+    # 共用清理（C1/C2 级联设施 + 会话终态清理）
+    # ------------------------------------------------------------------
+    async def _terminate_running_subagents(self) -> None:
+        """级联终止本会话的全部非终态子代理（C1/C2 共用清理设施）。
 
-        error_code（A1.4）：失败时的分类错误码，透传到 stream_completed payload
-        （对齐 chat 链失败终态结构：error 文案 + error_code），空字符串不透传。
+        先注销父 awaiter（防终止回调触发恢复竞态），再逐个终止 running /
+        interrupted_pending_user_input 实例——覆盖 running 与 suspended
+        （业务等待 fan-out，协程已退出但子代理仍在跑）两种场景。单实例
+        终止失败不阻断其余实例，整体失败不阻断级联后续步骤（非致命）。
         """
-        if not self.session_id:
-            return
+        thread_id = self.thread_id
         try:
-            from Django_xm.apps.research.models import ResearchTask
-            from Django_xm.apps.research.services.writeback import (
-                broadcast_stream_completed,
-                writeback_to_chat_message,
+            from Django_xm.apps.ai_engine.models import SubAgentStatus
+            from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
+            from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
+
+            get_lifecycle_manager().unregister_parent_awaiter(thread_id)
+            runtime = get_subagent_runtime()
+            instances = await runtime.list_instances(thread_id)
+            for inst in instances:
+                if inst.status not in (
+                    SubAgentStatus.RUNNING,
+                    SubAgentStatus.INTERRUPTED_PENDING_USER_INPUT,
+                ):
+                    continue
+                try:
+                    await runtime.terminate(inst.thread_id)
+                except Exception:
+                    logger.warning(
+                        f"[SessionExecutor] 级联终止子代理失败（非致命）: "
+                        f"thread={inst.thread_id}, task={thread_id}"
+                    )
+        except Exception:
+            logger.warning(
+                f"[SessionExecutor] 级联子代理终止失败（非致命）: thread_id={thread_id}",
+                exc_info=True,
             )
 
-            task = await sync_to_async(
-                lambda: ResearchTask.objects.filter(task_id=self.thread_id, is_deleted=False).first()
-            )()
-            if task is None:
-                return
-            message_id = await sync_to_async(writeback_to_chat_message)(
-                self.thread_id,
-                content,
-                success=success,
-                chat_session_id=self.session_id,
-                reasoning_content=reasoning_content,
-                subagent_contents=subagent_contents,
-                tool_entries=tool_entries,
-            )
-            await sync_to_async(broadcast_stream_completed)(
-                self.session_id,
-                self.thread_id,
-                success=success,
-                final_report=final_report if success else None,
-                error=None if success else content,
-                error_code=error_code,
-                message_id=message_id,
-                user_id=task.created_by_id,
-                content=content if success else "",
-            )
-        except Exception as e:
-            logger.warning(f"[SessionExecutor] 回写 ChatMessage 失败: {e}")
+    async def _schedule_sandbox_cleanup(self) -> None:
+        async def _delayed_cleanup():
+            await asyncio.sleep(_SANDBOX_CLEANUP_DELAY)
+            try:
+                await sync_to_async(cleanup_research_sandbox)(self.thread_id)
+            except Exception:
+                logger.warning(f"[SessionExecutor] 清理 sandbox 失败: {self.thread_id}")
 
+        task = asyncio.create_task(_delayed_cleanup(), name=f"sandbox-cleanup-{self.thread_id}")
+        # 保存引用防止被 GC 回收；完成后自动从集合移除
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    @staticmethod
+    async def _release_checkpointer() -> None:
+        try:
+            from Django_xm.apps.ai_engine.services.checkpointer_factory import release_async_checkpointer
+
+            await release_async_checkpointer()
+        except Exception:
+            logger.debug("释放异步 Checkpointer 连接失败（可忽略）")
+
+
+class ResearchSessionExecutor(SessionExecutor):
+    """research 会话执行器（深度研究域：执行分派 / 取消终态化 / 审批中断 / 业务等待挂起）。"""
+
+    # ------------------------------------------------------------------
+    # 研究执行与结果处理
+    # ------------------------------------------------------------------
     async def _run_research(self) -> None:
         """深度研究执行核心（单协程，原 run 逻辑）。"""
         thread_id = self.thread_id
@@ -743,6 +654,184 @@ class SessionExecutor:
             return
         response_time = round(time.time() - self.start_time, 2)
         await self._handle_result(result, response_time)
+
+    async def _handle_result(self, result, response_time: float) -> None:
+        thread_id = self.thread_id
+        if result.success:
+            logger.info(f"[SessionExecutor] 研究成功: thread_id={thread_id}")
+            await sync_to_async(finalize_research)(
+                thread_id,
+                result,
+                response_time,
+                sync_files=True,
+            )
+            await self._publish_status_change("completed", final_report=result.final_report)
+            await self._writeback_and_broadcast(
+                result.main_content or result.final_report,
+                success=True,
+                reasoning_content=result.reasoning,
+                subagent_contents=result.subagent_contents,
+                tool_entries=result.tool_entries,
+                final_report=result.final_report,
+            )
+            await self._schedule_sandbox_cleanup()
+            return
+
+        await self._handle_failure(result.error_message)
+
+    async def _handle_failure(self, error_message: str, error_code: str = "") -> None:
+        """研究失败终态（A1.4）：error_message 必须是用户可行动分类文案。
+
+        Args:
+            error_message: 用户面错误文案（调用方经 build_user_facing_error 分类，
+                或 runner 内部语义化文案；禁止传裸 str(exc)）。
+            error_code: 分类错误码（如 MODEL_CALL_ERROR），空字符串表示
+                内部语义化文案（无异常对象可分类），不透传到事件 payload。
+        """
+        thread_id = self.thread_id
+        logger.warning(f"[SessionExecutor] 研究失败: thread_id={thread_id}, error={error_message}")
+        try:
+            await _update_task_status(
+                thread_id, {"status": ResearchTaskStatus.FAILED, "error": error_message}
+            )
+            if error_code:
+                await self._publish_status_change(
+                    ResearchTaskStatus.FAILED, error=error_message, error_code=error_code
+                )
+            else:
+                await self._publish_status_change(ResearchTaskStatus.FAILED, error=error_message)
+        except Exception:
+            logger.exception(f"[SessionExecutor] 更新任务失败状态异常: {thread_id}")
+        await self._writeback_and_broadcast(
+            error_message, success=False, error_code=error_code
+        )
+        await self._schedule_sandbox_cleanup()
+
+    async def _writeback_and_broadcast(
+        self,
+        content: str,
+        *,
+        success: bool,
+        reasoning_content: str = "",
+        subagent_contents: dict | None = None,
+        tool_entries: dict | None = None,
+        final_report: str = "",
+        error_code: str = "",
+    ) -> None:
+        """回写 ChatMessage + 广播 stream_completed（聊天深度研究场景）。
+
+        error_code（A1.4）：失败时的分类错误码，透传到 stream_completed payload
+        （对齐 chat 链失败终态结构：error 文案 + error_code），空字符串不透传。
+        """
+        if not self.session_id:
+            return
+        try:
+            from Django_xm.apps.research.models import ResearchTask
+            from Django_xm.apps.research.services.writeback import (
+                broadcast_stream_completed,
+                writeback_to_chat_message,
+            )
+
+            task = await sync_to_async(
+                lambda: ResearchTask.objects.filter(task_id=self.thread_id, is_deleted=False).first()
+            )()
+            if task is None:
+                return
+            message_id = await sync_to_async(writeback_to_chat_message)(
+                self.thread_id,
+                content,
+                success=success,
+                chat_session_id=self.session_id,
+                reasoning_content=reasoning_content,
+                subagent_contents=subagent_contents,
+                tool_entries=tool_entries,
+            )
+            await sync_to_async(broadcast_stream_completed)(
+                self.session_id,
+                self.thread_id,
+                success=success,
+                final_report=final_report if success else None,
+                error=None if success else content,
+                error_code=error_code,
+                message_id=message_id,
+                user_id=task.created_by_id,
+                content=content if success else "",
+            )
+        except Exception as e:
+            logger.warning(f"[SessionExecutor] 回写 ChatMessage 失败: {e}")
+
+    # ------------------------------------------------------------------
+    # 域钩子实现
+    # ------------------------------------------------------------------
+    async def _run_domain(self) -> None:
+        await self._run_research()
+
+    async def _handle_run_exception(self, exc: Exception) -> None:
+        # research 失败终态走分类文案（A1.4）：原始异常仅进日志，
+        # 用户面只见错误码 + 可行动中文文案（不透出裸 str(exc)）
+        from Django_xm.apps.ai_engine.services.exceptions import build_user_facing_error
+
+        error_code, user_message = build_user_facing_error(exc)
+        await self._handle_failure(user_message, error_code=error_code)
+
+    def _schedule_stop_finalization(self) -> None:
+        """research 取消终态化（C1/P2-1）：调度取消级联后台任务。"""
+        self._schedule_research_cancel_finalization()
+
+    async def _finalize_suspended_failure(self) -> None:
+        await self._handle_failure("研究任务挂起超时：等待的子代理长时间未返回，任务被系统终止")
+
+    async def _resume_execution(self, resume_command) -> None:
+        await self._execute_and_handle(resume_command, None)
+
+    async def _handle_resume_failure(self, exc: Exception) -> None:
+        from Django_xm.apps.ai_engine.services.exceptions import build_user_facing_error
+
+        error_code, user_message = build_user_facing_error(exc)
+        await self._handle_failure(user_message, error_code=error_code)
+
+    # ------------------------------------------------------------------
+    # 恢复等待与基线注入
+    # ------------------------------------------------------------------
+    async def _wait_for_initial_batch(self) -> dict:
+        """恢复模式：等待首个全部决断的审批批次（服务重启后任务在等审批）。
+
+        返回该批次的 decisions（{langgraph_resume_id: {tool_call_id: bool}}）；
+        若任务不存在任何审批批次，返回空 dict——调用方（_run_research）按安全
+        终态处理（B5/F3：不得以空 HumanMessage 重入取代 checkpoint 的 pending
+        interrupt，也不得对悬空 tool_calls 的 checkpoint 伪造续跑）。
+        """
+        while True:
+            batch_ids = await sync_to_async(self._list_batch_ids)(self.thread_id)
+            if not batch_ids:
+                # 任务不存在任何审批批次：返回空 dict，由调用方安全终态化（B5/F3）
+                return {}
+            for gid in batch_ids:
+                decisions, all_resolved = await sync_to_async(collect_batch_decisions)(
+                    Approval.Source.DEEP_RESEARCH, self.thread_id, gid
+                )
+                if all_resolved and decisions:
+                    await sync_to_async(finalize_batch_approvals)(
+                        decisions, Approval.Source.DEEP_RESEARCH, self.thread_id
+                    )
+                    logger.info(
+                        f"[SessionExecutor] 恢复首个已决断批次: thread_id={self.thread_id}, "
+                        f"graph_interrupt_id={gid}"
+                    )
+                    return decisions
+            for gid in batch_ids:
+                await sync_to_async(self_heal_expired_approvals)(
+                    Approval.Source.DEEP_RESEARCH, self.thread_id, gid
+                )
+            # 所有批次均未决断：挂起等待审批信令（周期性轮询兜底）
+            event = asyncio.Event()
+            self._pending_events["__initial__"] = event
+            try:
+                await asyncio.wait_for(event.wait(), timeout=_BATCH_POLL_INTERVAL)
+            except TimeoutError:
+                pass
+            finally:
+                self._pending_events.pop("__initial__", None)
 
     async def _persist_research_progress(
         self,
@@ -860,155 +949,20 @@ class SessionExecutor:
         }
 
     # ------------------------------------------------------------------
-    # 共用清理（C1/C2 级联设施 + 会话终态清理）
-    # ------------------------------------------------------------------
-    async def _terminate_running_subagents(self) -> None:
-        """级联终止本会话的全部非终态子代理（C1/C2 共用清理设施）。
-
-        先注销父 awaiter（防终止回调触发恢复竞态），再逐个终止 running /
-        interrupted_pending_user_input 实例——覆盖 running 与 suspended
-        （业务等待 fan-out，协程已退出但子代理仍在跑）两种场景。单实例
-        终止失败不阻断其余实例，整体失败不阻断级联后续步骤（非致命）。
-        """
-        thread_id = self.thread_id
-        try:
-            from Django_xm.apps.ai_engine.models import SubAgentStatus
-            from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
-            from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
-
-            get_lifecycle_manager().unregister_parent_awaiter(thread_id)
-            runtime = get_subagent_runtime()
-            instances = await runtime.list_instances(thread_id)
-            for inst in instances:
-                if inst.status not in (
-                    SubAgentStatus.RUNNING,
-                    SubAgentStatus.INTERRUPTED_PENDING_USER_INPUT,
-                ):
-                    continue
-                try:
-                    await runtime.terminate(inst.thread_id)
-                except Exception:
-                    logger.warning(
-                        f"[SessionExecutor] 级联终止子代理失败（非致命）: "
-                        f"thread={inst.thread_id}, task={thread_id}"
-                    )
-        except Exception:
-            logger.warning(
-                f"[SessionExecutor] 级联子代理终止失败（非致命）: thread_id={thread_id}",
-                exc_info=True,
-            )
-
-    async def _schedule_sandbox_cleanup(self) -> None:
-        async def _delayed_cleanup():
-            await asyncio.sleep(_SANDBOX_CLEANUP_DELAY)
-            try:
-                await sync_to_async(cleanup_research_sandbox)(self.thread_id)
-            except Exception:
-                logger.warning(f"[SessionExecutor] 清理 sandbox 失败: {self.thread_id}")
-
-        task = asyncio.create_task(_delayed_cleanup(), name=f"sandbox-cleanup-{self.thread_id}")
-        # 保存引用防止被 GC 回收；完成后自动从集合移除
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-
-    @staticmethod
-    async def _release_checkpointer() -> None:
-        try:
-            from Django_xm.apps.ai_engine.services.checkpointer_factory import release_async_checkpointer
-
-            await release_async_checkpointer()
-        except Exception:
-            logger.debug("释放异步 Checkpointer 连接失败（可忽略）")
-
-    # ------------------------------------------------------------------
-    # chat 批次静态读取器（域归属 chat；因测试静态调用面
-    # SessionExecutor._list_chat_batch_ids 锚定基类，不强行下移）
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _list_chat_batch_ids(session_id: str) -> list[str]:
-        """列出 chat 会话未收尾审批批次（主代理批次，B4 恢复锚点）。
-
-        排除子代理审批行（extra.subagent_thread_id 非空）：子代理审批经独立
-        子代理运行时恢复路由（SessionManager._resume_subagent_from_signal），
-        其父会话停在 wait_for_subagent 挂起（无 DB 任务记录不可扫描），以
-        审批决策 resume wait_for_subagent interrupt 属非法 resume 值
-        （B5/F3 同源风险）。
-        含 PROCESSING/WAITING：决策已落库但执行器未消费（重启窗口）同样是
-        F2 待恢复态。newest-first：批次乱序重复时保留最新（checkpoint 的
-        pending interrupt 恒为最新批次），并过滤空批次 ID 行。
-        """
-        from Django_xm.apps.approvals.models import Approval
-
-        rows = (
-            Approval.objects.filter(
-                source=Approval.Source.CHAT,
-                source_id=session_id,
-                state__in=[
-                    Approval.State.PENDING,
-                    Approval.State.PROCESSING,
-                    Approval.State.WAITING,
-                ],
-            )
-            .exclude(extra__subagent_thread_id__isnull=False)
-            .order_by("-created_at")
-            .values_list("extra__graph_interrupt_id", flat=True)
-        )
-        batch_ids: list[str] = []
-        for gid in rows:
-            if gid and gid not in batch_ids:
-                batch_ids.append(gid)
-        return batch_ids
-
-    # ------------------------------------------------------------------
-    # research Agent 物料装配（薄委托：装配主体已下移
-    # apps/research/services/agent_assembly.py，审计 §3.2-1 / 批E E7。
-    # 方法保留于基类 = 测试类级 patch 面锚定，详见 E7 交付报告）
+    # Agent 物料装配（薄委托：装配主体位于
+    # apps/research/services/agent_assembly.py）
     # ------------------------------------------------------------------
     async def _build_agent(self):
-        """构建研究智能体（薄委托 build_research_agent，行为等价下移）。"""
+        """构建研究智能体（薄委托 build_research_agent）。"""
         from Django_xm.apps.research.services.agent_assembly import build_research_agent
 
         return await build_research_agent(self.params, thread_id=self.thread_id, user_id=self.user_id)
 
     def _load_skill_dirs(self, selected_skill_names: list[str]) -> list[str]:
-        """加载选中 Skill 包目录（薄委托 load_skill_dirs；test_skill_dirs_loading 调用面）。"""
+        """加载选中 Skill 包目录（薄委托 load_skill_dirs）。"""
         from Django_xm.apps.research.services.agent_assembly import load_skill_dirs
 
         return load_skill_dirs(selected_skill_names, user_id=self.user_id)
-
-
-class ResearchSessionExecutor(SessionExecutor):
-    """research 会话执行器（深度研究域：执行分派 / 取消终态化 / 审批中断 / 业务等待挂起）。"""
-
-    # ------------------------------------------------------------------
-    # 域钩子实现
-    # ------------------------------------------------------------------
-    async def _run_domain(self) -> None:
-        await self._run_research()
-
-    async def _handle_run_exception(self, exc: Exception) -> None:
-        # research 失败终态走分类文案（A1.4）：原始异常仅进日志，
-        # 用户面只见错误码 + 可行动中文文案（不透出裸 str(exc)）
-        from Django_xm.apps.ai_engine.services.exceptions import build_user_facing_error
-
-        error_code, user_message = build_user_facing_error(exc)
-        await self._handle_failure(user_message, error_code=error_code)
-
-    def _schedule_stop_finalization(self) -> None:
-        """research 取消终态化（C1/P2-1）：调度取消级联后台任务。"""
-        self._schedule_research_cancel_finalization()
-
-    async def _finalize_suspended_failure(self) -> None:
-        await self._handle_failure("研究任务挂起超时：等待的子代理长时间未返回，任务被系统终止")
-
-    async def _resume_execution(self, resume_command) -> None:
-        await self._execute_and_handle(resume_command, None)
-
-    async def _handle_resume_failure(self, exc: Exception) -> None:
-        from Django_xm.apps.ai_engine.services.exceptions import build_user_facing_error
-
-        error_code, user_message = build_user_facing_error(exc)
-        await self._handle_failure(user_message, error_code=error_code)
 
     # ------------------------------------------------------------------
     # 取消终态化（C1/P2-1）
@@ -1227,6 +1181,44 @@ class ResearchSessionExecutor(SessionExecutor):
 
 class ChatSessionExecutor(SessionExecutor):
     """chat 会话执行器（chat agent 域：执行分派 / 优雅停止级联 / 恢复等待与基线注入）。"""
+
+    # ------------------------------------------------------------------
+    # 批次静态读取器（B4 恢复锚点）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _list_chat_batch_ids(session_id: str) -> list[str]:
+        """列出 chat 会话未收尾审批批次（主代理批次，B4 恢复锚点）。
+
+        排除子代理审批行（extra.subagent_thread_id 非空）：子代理审批经独立
+        子代理运行时恢复路由（SessionManager._resume_subagent_from_signal），
+        其父会话停在 wait_for_subagent 挂起（无 DB 任务记录不可扫描），以
+        审批决策 resume wait_for_subagent interrupt 属非法 resume 值
+        （B5/F3 同源风险）。
+        含 PROCESSING/WAITING：决策已落库但执行器未消费（重启窗口）同样是
+        F2 待恢复态。newest-first：批次乱序重复时保留最新（checkpoint 的
+        pending interrupt 恒为最新批次），并过滤空批次 ID 行。
+        """
+        from Django_xm.apps.approvals.models import Approval
+
+        rows = (
+            Approval.objects.filter(
+                source=Approval.Source.CHAT,
+                source_id=session_id,
+                state__in=[
+                    Approval.State.PENDING,
+                    Approval.State.PROCESSING,
+                    Approval.State.WAITING,
+                ],
+            )
+            .exclude(extra__subagent_thread_id__isnull=False)
+            .order_by("-created_at")
+            .values_list("extra__graph_interrupt_id", flat=True)
+        )
+        batch_ids: list[str] = []
+        for gid in rows:
+            if gid and gid not in batch_ids:
+                batch_ids.append(gid)
+        return batch_ids
 
     # ------------------------------------------------------------------
     # 域钩子实现
