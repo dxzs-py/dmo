@@ -27,7 +27,7 @@ django.setup()
 from Django_xm.apps.ai_engine.models import SubAgentStatus
 from Django_xm.apps.ai_engine.subagent_runtime.adapters.langgraph_adapter import LangGraphAdapter
 from Django_xm.apps.tools.base import is_approval_interrupt, is_subagent_wait_interrupt
-from Django_xm.services.fastapi_service.session_executor import SessionExecutor
+from Django_xm.services.fastapi_service.session_executor import ResearchSessionExecutor, SessionExecutor
 
 _MODULE = "Django_xm.services.fastapi_service.session_executor"
 
@@ -192,7 +192,7 @@ class TestResumeAfterSubAgentWait(unittest.TestCase):
             ex._wait_subagent_thread_ids = ["sub1"]
             ex._suspended = True
             with mock.patch.object(
-                SessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
             ) as execute, mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ) as release:
@@ -214,7 +214,7 @@ class TestResumeAfterSubAgentWait(unittest.TestCase):
             ex._pending_subagent_results = {"sub1": {"status": "completed", "result": "result text"}}
             lm = mock.Mock()
             with mock.patch.object(
-                SessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
+                ResearchSessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
             ) as execute, mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ), mock.patch(
@@ -247,7 +247,7 @@ class TestRunCleanupSuspended(unittest.TestCase):
             async def _suspend():
                 ex._suspended = True
 
-            with mock.patch.object(SessionExecutor, "_run_research", side_effect=_suspend), mock.patch.object(
+            with mock.patch.object(ResearchSessionExecutor, "_run_research", side_effect=_suspend), mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ) as release:
                 await ex.run()

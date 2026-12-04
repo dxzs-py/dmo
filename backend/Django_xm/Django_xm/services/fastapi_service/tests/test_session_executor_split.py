@@ -5,8 +5,9 @@
   （chat → ChatSessionExecutor，其余 → ResearchSessionExecutor，语义与
   拆分前 `!= "chat"` 分派一致），构造签名不变；
 - 两子类均继承共享基类（生命周期 / watchdog / 审批信令 / fan-in / 共用清理）；
-- 测试类级 patch 面（mock.patch.object(SessionExecutor, M)）锚定的共享方法
-  不得被子类覆盖（子类覆盖会 shadow 掉对基类属性的 patch 注入）；
+- 域方法一律归属实际承载的子类；仅共享方法的测试类级 patch 面
+  （mock.patch.object(SessionExecutor, M)）锚定基类，不得被子类覆盖
+  （子类覆盖会 shadow 掉对基类属性的 patch 注入）；
 - research Agent 物料装配已下移 apps/research/services/agent_assembly.py，
   executor 仅留薄委托；原 _inherit_parent_files 从 executor 移除。
 
@@ -91,19 +92,11 @@ class TestFactoryDispatch(unittest.TestCase):
 class TestPatchSurfaceStability(unittest.TestCase):
     """测试类级 patch 面锚定的共享方法不得被子类覆盖（shadow 会破坏 patch 注入）。"""
 
-    # 既有测试 mock.patch.object(SessionExecutor, M) 的全部方法（E7 盘点）
+    # 仍锚定基类的共享方法（域方法已下移，patch 面同步改指向对应子类）
     CLASS_PATCHED_METHODS = (
         "_publish_status_change",
-        "_build_agent",
         "_release_checkpointer",
-        "_handle_result",
-        "_handle_failure",
-        "_wait_for_initial_batch",
-        "_inject_research_resume_baseline",
         "_make_parent_awaiter",
-        "_execute_and_handle",
-        "_run_research",
-        "_persist_research_progress",
         "_schedule_sandbox_cleanup",
     )
 
@@ -117,10 +110,12 @@ class TestPatchSurfaceStability(unittest.TestCase):
                     f"mock.patch.object(SessionExecutor, '{name}') 的注入，破坏既有测试面",
                 )
 
-    def test_static_call_surface_on_base(self):
-        """静态调用面：SessionExecutor._list_chat_batch_ids / _load_research_resume_baseline 可达。"""
-        self.assertTrue(callable(SessionExecutor._list_chat_batch_ids))
-        self.assertTrue(callable(SessionExecutor._load_research_resume_baseline))
+    def test_static_call_surface_on_domain_subclasses(self):
+        """静态调用面：批次/基线读取器在对应域子类可达，基类不再持有。"""
+        self.assertTrue(callable(ChatSessionExecutor._list_chat_batch_ids))
+        self.assertTrue(callable(ResearchSessionExecutor._load_research_resume_baseline))
+        self.assertNotIn("_list_chat_batch_ids", SessionExecutor.__dict__)
+        self.assertNotIn("_load_research_resume_baseline", SessionExecutor.__dict__)
 
 
 class TestDomainMethodPlacement(unittest.TestCase):
@@ -134,6 +129,7 @@ class TestDomainMethodPlacement(unittest.TestCase):
         "_handle_chat_wait_suspend",
         "_schedule_chat_stop_cleanup",
         "_finalize_chat_stop_cleanup",
+        "_list_chat_batch_ids",
     )
     RESEARCH_ONLY = (
         "_finalize_research_cancelled",
@@ -141,6 +137,18 @@ class TestDomainMethodPlacement(unittest.TestCase):
         "_handle_suspend",
         "_on_interrupt",
         "_wait_for_batch_decision",
+        "_list_batch_ids",
+        "_run_research",
+        "_execute_and_handle",
+        "_handle_result",
+        "_handle_failure",
+        "_writeback_and_broadcast",
+        "_wait_for_initial_batch",
+        "_persist_research_progress",
+        "_inject_research_resume_baseline",
+        "_load_research_resume_baseline",
+        "_build_agent",
+        "_load_skill_dirs",
     )
     # 多态钩子：基类声明（NotImplementedError），两子类各自实现
     DOMAIN_HOOKS = (
@@ -156,11 +164,13 @@ class TestDomainMethodPlacement(unittest.TestCase):
         for name in self.CHAT_ONLY:
             self.assertIn(name, ChatSessionExecutor.__dict__)
             self.assertNotIn(name, ResearchSessionExecutor.__dict__)
+            self.assertNotIn(name, SessionExecutor.__dict__)
 
     def test_research_methods_live_on_research_subclass(self):
         for name in self.RESEARCH_ONLY:
             self.assertIn(name, ResearchSessionExecutor.__dict__)
             self.assertNotIn(name, ChatSessionExecutor.__dict__)
+            self.assertNotIn(name, SessionExecutor.__dict__)
 
     def test_domain_hooks_implemented_by_both_subclasses(self):
         for name in self.DOMAIN_HOOKS:

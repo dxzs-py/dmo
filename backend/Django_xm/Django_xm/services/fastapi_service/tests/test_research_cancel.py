@@ -28,7 +28,7 @@ import django
 
 django.setup()
 
-from Django_xm.services.fastapi_service.session_executor import SessionExecutor
+from Django_xm.services.fastapi_service.session_executor import ResearchSessionExecutor, SessionExecutor
 from Django_xm.services.fastapi_service.session_manager import SessionManager
 
 _MODULE = "Django_xm.services.fastapi_service.session_executor"
@@ -103,7 +103,7 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch.object(SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
-                    mock.patch.object(SessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
+                    mock.patch.object(ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
                     mock.patch.object(SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock)
@@ -116,7 +116,7 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch(f"{_MODULE}.execute_research_async", side_effect=_never_returns)
                 )
                 stack.enter_context(
-                    mock.patch.object(SessionExecutor, "_build_agent", new_callable=mock.AsyncMock,
+                    mock.patch.object(ResearchSessionExecutor, "_build_agent", new_callable=mock.AsyncMock,
                                       return_value=mock.Mock())
                 )
                 chat_final = stack.enter_context(
@@ -167,7 +167,7 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch.object(SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
-                    mock.patch.object(SessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
+                    mock.patch.object(ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
                     mock.patch.object(SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock)
@@ -183,7 +183,7 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch(f"{_MODULE}.execute_research_async", side_effect=_never_returns)
                 )
                 stack.enter_context(
-                    mock.patch.object(SessionExecutor, "_build_agent", new_callable=mock.AsyncMock,
+                    mock.patch.object(ResearchSessionExecutor, "_build_agent", new_callable=mock.AsyncMock,
                                       return_value=mock.Mock())
                 )
                 ex.start()
