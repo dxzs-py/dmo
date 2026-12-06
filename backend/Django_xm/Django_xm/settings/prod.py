@@ -6,6 +6,7 @@ Django settings for Django_xm project - 生产环境配置
 """
 
 import copy
+import os
 import sys
 
 from .base import *
@@ -70,10 +71,12 @@ REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
 SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"] = timedelta(minutes=app_cfg.jwt_access_token_lifetime_minutes)
 SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"] = timedelta(days=app_cfg.jwt_refresh_token_lifetime_days)
 
-SECURE_SSL_REDIRECT = True
+# 纯 HTTP 部署（无 SSL 终端）时必须关闭 Secure 系列，否则浏览器不会回传 Cookie、
+# 且所有请求被 302 强制跳转到不存在的 HTTPS。配置 TLS/负载均衡 SSL 终结后再设为 true。
+SECURE_SSL_REDIRECT = os.environ.get("SECURE_SSL_REDIRECT", "false").lower() in ("1", "true", "yes")
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-SESSION_COOKIE_SECURE = True
-CSRF_COOKIE_SECURE = True
+SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "false").lower() in ("1", "true", "yes")
+CSRF_COOKIE_SECURE = os.environ.get("CSRF_COOKIE_SECURE", "false").lower() in ("1", "true", "yes")
 
 # ---- 生产 LOGGING：以 base 为底增量覆盖 ----
 # 修复（audit-supplement-remediate B1）：原实现整体替换 LOGGING，导致
