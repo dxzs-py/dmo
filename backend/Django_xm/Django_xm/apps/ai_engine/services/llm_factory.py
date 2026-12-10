@@ -509,6 +509,12 @@ def get_chat_model_by_provider(
             if init_kwargs.get("max_tokens") is not None:
                 ollama_kwargs["num_predict"] = init_kwargs["max_tokens"]
                 logger.info(f"Ollama max_tokens 已映射为 num_predict={init_kwargs['max_tokens']}")
+            # 本地 Ollama 此前未透传 timeout，模型加载/生成阻塞时无请求级超时，
+            # 表现为整机无响应（Celery soft_time_limit 未必能打断阻塞的 HTTP 读）。
+            # 经 client_kwargs 透传给 httpx 客户端，与其它 provider 的 AI_LLM_TIMEOUT 对齐。
+            ollama_kwargs["client_kwargs"] = {
+                "timeout": float(init_kwargs.get("timeout") or 120.0),
+            }
             model = create_chat_model(
                 model=resolved_model,
                 temperature=resolved_temp,

@@ -387,17 +387,32 @@ async def _save_cross_session_memory_sync(user_id, session_id: str, user_message
         )
         if prepared is None:
             return False
+
+        # 与 Celery 任务体一致：LLM 抽取在锁外，Store 写入在锁内
+        facts: list = []
+        try:
+            from Django_xm.apps.context_manager.config import context_settings
+            from Django_xm.apps.context_manager.services.memory_extraction import extract_turn_facts
+
+            if context_settings.memory_fact_enabled:
+                facts, _ = extract_turn_facts(user_message, assistant_content)
+        except Exception:
+            logger.warning("[ChatExec] 长期事实抽取异常，降级跳过", exc_info=True)
+
         saved = False
         with transaction.atomic():
             ChatSession.objects.select_for_update().filter(session_id=session_id).first()
             saved = manager.commit_turn_summary(session_id, prepared)
-            manager.process_conversation(
-                user_id=user_id,
-                messages=[
-                    {"role": "user", "content": user_message},
-                    {"role": "assistant", "content": assistant_content},
-                ],
-            )
+            if facts:
+                manager.commit_turn_facts(session_id, facts)
+            else:
+                manager.process_conversation(
+                    user_id=user_id,
+                    messages=[
+                        {"role": "user", "content": user_message},
+                        {"role": "assistant", "content": assistant_content},
+                    ],
+                )
         return saved
 
     saved = await sync_to_async(_write)()

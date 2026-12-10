@@ -212,19 +212,33 @@ class ContextManager:
         query: str,
         session_id: str | None = None,
     ) -> str:
-        """注入通道文本（KG 实体上下文 + 跨会话记忆摘要）。
+        """注入通道文本（LLM 结构化长期事实 + 跨会话记忆摘要）。
 
-        职责边界（P0-1 前缀缓存裁决）：本方法只承载 KG/跨会话两个分区，
+        职责边界（P0-1 前缀缓存裁决）：本方法只承载长期记忆两个分区，
         供注入文本组装方调用（chat_service 主链注入文本、非 checkpointer
         链路 _build_base_context 上下文工程 system 分区）。文档上下文经
         :meth:`get_document_context` 独立获取，由组装方决定并入位置。
 
+        memory_fact_enabled=True 时用 LLM 抽取的事实做语义召回；关闭后
+        退回原有规则知识图谱（字符串子串匹配），便于一键回退。
+
         Returns:
             注入文本；无内容返回空串（组装方按无记忆处理）。
         """
+        from Django_xm.apps.context_manager.config import context_settings
+
         parts = []
 
-        if self._knowledge_graph and self.user_id and self.config.knowledge_graph_enabled:
+        if context_settings.memory_fact_enabled:
+            try:
+                from Django_xm.apps.context_manager.services.fact_store import recall_facts
+
+                facts_ctx = recall_facts(self, query)
+                if facts_ctx:
+                    parts.append(facts_ctx)
+            except Exception as e:
+                logger.debug(f"长期事实召回失败: {e}")
+        elif self._knowledge_graph and self.user_id and self.config.knowledge_graph_enabled:
             try:
                 kg_context = self._knowledge_graph.get_context_for_query(
                     self.user_id,
@@ -246,6 +260,23 @@ class ContextManager:
                 logger.debug(f"跨会话上下文加载失败: {e}")
 
         return "\n\n".join(parts) if parts else ""
+
+    def commit_turn_facts(self, session_id: str, facts: list[dict]) -> int:
+        """写入本轮 LLM 抽取的事实（锁内调用，只做 Store 写，不做网络 LLM 调用）。
+
+        由 chat_tasks / chat_executor_core 在 transaction.atomic() 内调用；
+        facts 由锁外的 extract_turn_facts 预先算好。
+        """
+        if not facts:
+            return 0
+        try:
+            from Django_xm.apps.context_manager.services.fact_store import store_facts
+
+            store = self._ensure_store()
+            return store_facts(store, self.user_id, session_id, facts)
+        except Exception as e:
+            logger.warning(f"长期事实写回失败（不阻断主链路）: {e}", exc_info=True)
+            return 0
 
     def build_structured_context(
         self,

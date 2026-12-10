@@ -58,6 +58,32 @@ class ContextManagerSettings(BaseSettings):
 
     kg_max_entities: int = Field(default=20, ge=5, le=100, description="知识图谱检索最大实体数")
 
+    # ── LLM 结构化长期事实（memory_extraction / fact_store）──
+    memory_fact_enabled: bool = Field(
+        default=True, description="是否启用 LLM 事实抽取与语义召回；关闭后退回原有规则图谱"
+    )
+    memory_fact_max_per_turn: int = Field(
+        default=8, ge=1, le=20, description="单轮对话最多抽取的事实条数"
+    )
+    memory_fact_limit: int = Field(
+        default=60, ge=10, le=500, description="单用户保留的事实条数上限（Store 检索窗口）"
+    )
+    memory_fact_top_k: int = Field(
+        default=5, ge=1, le=20, description="注入时取相关性最高的前 N 条"
+    )
+    memory_fact_min_score: float = Field(
+        default=0.35, ge=0.0, le=1.0, description="事实注入的最低相关度阈值"
+    )
+    memory_fact_timeout: float = Field(
+        default=60.0,
+        ge=5.0,
+        le=180.0,
+        description="事实抽取的硬超时预算（秒）。后台 Celery 任务不阻塞用户，放宽以容纳 API 偶发慢响应",
+    )
+    memory_fact_max_chars: int = Field(
+        default=1200, ge=200, le=5000, description="注入文本最大字符数"
+    )
+
     cross_session_enabled: bool = Field(default=True, description="是否启用跨会话上下文复用")
 
     budget_templates: str = Field(

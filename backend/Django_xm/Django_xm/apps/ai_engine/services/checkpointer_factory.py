@@ -811,6 +811,7 @@ async def delete_thread_store_data(user_id: int, thread_id: str | None = None) -
     - (user_id, "documents"): 附件文档记忆
     - (user_id, "session_contexts"): 会话上下文摘要
     - (user_id, "knowledge_graph"): 知识图谱
+    - (user_id, "memory_facts"): LLM 抽取的结构化长期事实
     - (user_id, "compression_state"): 压缩状态
     - (user_id, "mcp_contexts"): MCP 上下文
 
@@ -830,6 +831,7 @@ async def delete_thread_store_data(user_id: int, thread_id: str | None = None) -
             (str(user_id), "documents"),
             (str(user_id), "session_contexts"),
             (str(user_id), "knowledge_graph"),
+            (str(user_id), "memory_facts"),
             (str(user_id), "compression_state"),
             (str(user_id), "mcp_contexts"),
         ]

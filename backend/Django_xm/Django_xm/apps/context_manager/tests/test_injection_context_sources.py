@@ -73,15 +73,17 @@ class GetDocumentContextTests(SimpleTestCase):
 
 
 class GetInjectionContextScopeTests(SimpleTestCase):
-    """get_injection_context 职责边界：只含 KG/跨会话，不含文档分区。"""
+    """get_injection_context 职责边界：只含长期记忆/跨会话，不含文档分区。"""
 
-    def test_kg_context_present_document_absent(self):
-        """KG 命中时注入文本只含 KG 段（文档经 get_document_context 独立获取）。"""
+    def test_rule_kg_context_present_document_absent(self):
+        """关闭 LLM 事实通道时，规则 KG 命中 → 注入文本只含 KG 段，不含文档分区。"""
         manager = _make_manager()
         manager.config.knowledge_graph_enabled = True
         manager._knowledge_graph = mock.MagicMock()
         manager._knowledge_graph.get_context_for_query.return_value = "【知识图谱上下文】\n- langchain"
-        with mock.patch(_DOC_PROVIDER, return_value=lambda user_id, store: "不应出现"):
+        with mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", False
+        ), mock.patch(_DOC_PROVIDER, return_value=lambda user_id, store: "不应出现"):
             result = manager.get_injection_context("查询问题")
 
         self.assertIn("【知识图谱上下文】", result)

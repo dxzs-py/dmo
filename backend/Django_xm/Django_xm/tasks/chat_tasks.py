@@ -354,19 +354,44 @@ def save_cross_session_memory(self, user_id: int, session_id: str, user_message:
             tracker.mark_success(result={"saved": False, "reason": "disabled_or_skipped"})
             return {"status": "success", "saved": False}
 
+        # LLM 事实抽取：锁外执行（含网络调用），失败只降级不阻断
+        facts: list = []
+        extraction_status = "skipped"
+        try:
+            from Django_xm.apps.context_manager.config import context_settings
+            from Django_xm.apps.context_manager.services.memory_extraction import extract_turn_facts
+
+            if context_settings.memory_fact_enabled:
+                facts, extraction_status = extract_turn_facts(
+                    str(user_message), str(assistant_content)
+                )
+        except Exception as e:
+            logger.warning(f"[Celery Chat] 长期事实抽取异常，降级跳过: {e}", exc_info=True)
+            extraction_status = "failed"
+
         saved = False
+        facts_written = 0
         with transaction.atomic():
             ChatSession.objects.select_for_update().filter(session_id=session_id).first()
             saved = manager.commit_turn_summary(session_id, prepared)
-            manager.process_conversation(
-                user_id=user_id,
-                messages=[
-                    {"role": "user", "content": str(user_message)},
-                    {"role": "assistant", "content": str(assistant_content)},
-                ],
-            )
+            if facts:
+                facts_written = manager.commit_turn_facts(session_id, facts)
+            else:
+                # 抽取关闭/失败时退回原有规则图谱，保持旧行为可用
+                manager.process_conversation(
+                    user_id=user_id,
+                    messages=[
+                        {"role": "user", "content": str(user_message)},
+                        {"role": "assistant", "content": str(assistant_content)},
+                    ],
+                )
 
-        result = {"session_id": session_id, "saved": saved}
+        result = {
+            "session_id": session_id,
+            "saved": saved,
+            "facts_written": facts_written,
+            "extraction_status": extraction_status,
+        }
         tracker.mark_success(result=result)
         return {"status": "success", **result}
     except Exception as e:
