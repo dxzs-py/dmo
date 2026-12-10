@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, inject } from 'vue'
+import { ref, computed, onMounted, inject, watch } from 'vue'
 import { ElSelect, ElOption, ElOptionGroup, ElInput, ElSwitch, ElButton, ElTooltip, ElTag, ElSlider, ElInputNumber, ElPopover } from 'element-plus'
 import { Check, Loading, Setting, Connection, Warning } from '@element-plus/icons-vue'
 import { useModelStore } from '../../stores/model'
@@ -49,11 +49,16 @@ const contextLimits = ref({})
 // 按模型输出上限（admin 可配，对齐 DeepSeek Harness 的按模型 maxTokens）：
 // 会话 Max Tokens 输入框的上限跟随它，不再写死 8192
 const outputLimits = ref({})
-const DEFAULT_OUTPUT_LIMIT = 8192
+// 与后端 SessionManager.DEFAULT_OUTPUT_CEILING 保持一致（admin 未配置时的天花板）
+const DEFAULT_OUTPUT_LIMIT = 32768
 const outputCeiling = computed(() => {
   const key = modelStore.currentModelName || ''
   return Number(outputLimits.value?.[key] || DEFAULT_OUTPUT_LIMIT)
 })
+// 天花板变化时（切换模型 / 拉到 admin 配置），当前值不能超过它
+watch(outputCeiling, (ceiling) => {
+  if (modelStore.maxTokens > ceiling) modelStore.setMaxTokens(ceiling)
+}, { immediate: true })
 const modelCeiling = computed(() => {
   const key = modelStore.currentModelName || ''
   return Number(contextLimits.value?.[key] || 128000)
@@ -298,8 +303,8 @@ onMounted(() => {
 
             <div class="param-row">
               <span class="param-label">
-                Max Tokens
-                <el-tooltip content="模型生成的最大 token 数量" placement="top">
+                输出上限
+                <el-tooltip :content="`单次生成的最大 token 数，不能超过管理员设置的上限 ${outputCeiling}`" placement="top">
                   <el-icon class="param-help"><Warning /></el-icon>
                 </el-tooltip>
               </span>

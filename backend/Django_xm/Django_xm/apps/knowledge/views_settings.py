@@ -126,10 +126,15 @@ class AISettingsView(APIView):
                         limits[str(key)] = iv
                 except (TypeError, ValueError):
                     continue
-        for name, limit in AIModel.objects.filter(is_enabled=True, **{f"{field}__gt": 0}).values_list(
-            "name", field
-        ):
-            limits[str(name)] = int(limit)
+        # 所有启用模型都带上实际天花板：admin 配了用它，没配回落系统默认。
+        # 这样前端不必猜后端兜底（避免前端 8192 / 后端 32768 这类漂移）。
+        system_default = {
+            "context_window_limit": 128000,
+            "max_output_tokens_limit": 32768,
+        }.get(field, 128000)
+        for name, limit in AIModel.objects.filter(is_enabled=True).values_list("name", field):
+            iv = int(limit or 0)
+            limits[str(name)] = iv if iv > 0 else system_default
         return limits
 
     @classmethod

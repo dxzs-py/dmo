@@ -22,7 +22,9 @@ export function createModelState({ getProviders }) {
   const currentModelName = ref(null)
   const specialParams = ref({})
   const temperature = ref(0.7)
-  const maxTokens = ref(10240)
+  // 默认输出上限 32768，与后端 SessionManager.DEFAULT_OUTPUT_CEILING 一致；
+  // 实际可选范围受 admin 按模型配置的 max_output_tokens_limit 约束
+  const maxTokens = ref(32768)
   // 会话级上下文窗口（tokens）。后端会按 admin 天花板 clamp，这里只是请求档位。
   const contextWindow = ref(null)
   const isTesting = ref(false)
