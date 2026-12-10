@@ -90,9 +90,20 @@ const localContextWindow = computed({
 const loadContextLimits = async () => {
   try {
     const res = await modelAPI.getAISettings()
+    const data = res?.data?.data || {}
     // axios 拦截器已把 snake_case 转 camelCase：context_bounds → contextBounds
-    contextBounds.value = res?.data?.data?.contextBounds || {}
-    outputBounds.value = res?.data?.data?.outputBounds || {}
+    contextBounds.value = data.contextBounds || {}
+    outputBounds.value = data.outputBounds || {}
+
+    // 会话输出上限默认值来自设置页的全局默认（不是本地硬编码）。
+    // 只在组件挂载时应用一次；用户在本页手动调整后不会被再次覆盖。
+    const globalDefault = Number(data.defaultMaxOutputTokens)
+    if (globalDefault > 0) {
+      const bounds = outputBounds.value?.[modelStore.currentModelName] || {}
+      const lo = Number(bounds.min) || DEFAULT_OUTPUT_MIN
+      const hi = Number(bounds.max) || DEFAULT_OUTPUT_MAX
+      modelStore.setMaxTokens(Math.min(Math.max(globalDefault, lo), hi))
+    }
   } catch (e) {
     logger.warn('加载模型上限失败:', e)
   }
