@@ -37,13 +37,27 @@ const localMaxTokens = computed({
 })
 
 // 上下文窗口档位：只展示不超过 admin 天花板的档位；null 表示不指定（用天花板）
-const CONTEXT_WINDOW_PRESETS = [32768, 65536, 131072, 200000, 1048576]
+// 用 128000（而非 131072）作为 128K 档，避免默认天花板 128000 时档位被过滤掉
+const CONTEXT_WINDOW_PRESETS = [
+  { value: 32768, label: '32K' },
+  { value: 64000, label: '64K' },
+  { value: 128000, label: '128K' },
+  { value: 200000, label: '200K' },
+  { value: 1048576, label: '1M' },
+]
 const contextLimits = ref({})
-const availableWindows = computed(() => {
+const modelCeiling = computed(() => {
   const key = modelStore.currentModelName || ''
-  const ceiling = Number(contextLimits.value?.[key] || 128000)
-  const opts = CONTEXT_WINDOW_PRESETS.filter(w => w <= ceiling)
-  return opts.length ? opts : [Math.min(32768, ceiling)]
+  return Number(contextLimits.value?.[key] || 128000)
+})
+const availableWindows = computed(() => {
+  const ceiling = modelCeiling.value
+  const opts = CONTEXT_WINDOW_PRESETS.filter(w => w.value <= ceiling)
+  return opts.length ? opts : [{ value: Math.min(32768, ceiling), label: '最小' }]
+})
+const ceilingLabel = computed(() => {
+  const c = modelCeiling.value
+  return c >= 1048576 ? '1M' : c >= 200000 ? '200K' : c >= 128000 ? '128K' : `${Math.round(c / 1000)}K`
 })
 const localContextWindow = computed({
   get: () => modelStore.contextWindow ?? null,
@@ -53,7 +67,8 @@ const localContextWindow = computed({
 const loadContextLimits = async () => {
   try {
     const res = await modelAPI.getAISettings()
-    contextLimits.value = res?.data?.data?.context_limits || {}
+    // axios 拦截器已把 snake_case 转 camelCase：context_limits → contextLimits
+    contextLimits.value = res?.data?.data?.contextLimits || {}
   } catch (e) {
     logger.warn('加载上下文窗口上限失败:', e)
   }
@@ -304,14 +319,14 @@ onMounted(() => {
                   v-model="localContextWindow"
                   size="small"
                   clearable
-                  placeholder="管理员上限"
-                  style="width: 120px"
+                  :placeholder="`跟随上限 ${ceilingLabel}`"
+                  style="width: 130px"
                 >
                   <el-option
                     v-for="w in availableWindows"
-                    :key="w"
-                    :label="w >= 1048576 ? '1M' : `${Math.round(w / 1024)}K`"
-                    :value="w"
+                    :key="w.value"
+                    :label="w.label"
+                    :value="w.value"
                   />
                 </el-select>
               </div>

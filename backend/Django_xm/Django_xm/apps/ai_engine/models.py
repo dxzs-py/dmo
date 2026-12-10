@@ -162,6 +162,11 @@ class AIModel(models.Model):
     capabilities = models.JSONField(
         default=list, blank=True, verbose_name="能力列表", help_text="如 ['tool_calling', 'streaming', 'deep_thinking']"
     )
+    context_window_limit = models.IntegerField(
+        default=0,
+        verbose_name="上下文窗口上限(tokens)",
+        help_text="管理员允许的该模型最大上下文窗口；0=用内置默认表。如 DeepSeek 开 1M 填 1048576",
+    )
     is_enabled = models.BooleanField(default=True, verbose_name="是否启用")
     sort_order = models.IntegerField(default=0, verbose_name="排序权重")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")

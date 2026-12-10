@@ -15,10 +15,10 @@ class SystemConfigAdmin(admin.ModelAdmin):
                 "fields": ("key", "value"),
                 "description": (
                     "系统级 KV 配置，消费方见各 key 的引用。常用 key：<br>"
-                    "• <code>model_context_limits</code>：模型上下文窗口补档（TokenEstimator 优先读取，"
-                    '值形如 <code>{"模型名或前缀": 窗口tokens}</code>，'
-                    "如 <code>{\"gpt-oss-120b\": 131072, \"llama-3.3\": 128000}</code>），"
-                    "修改后 ≤60s 自动生效，无需改代码<br>"
+                    "• <code>model_context_limits</code>：模型上下文窗口上限（兼容旧配置，"
+                    '支持前缀匹配，值形如 <code>{"模型名或前缀": 窗口tokens}</code>）。'
+                    "<b>推荐在「LLM 模型」页逐模型设置「上下文窗口上限」</b>，此处仅用于前缀批量覆盖；"
+                    "修改后 ≤60s 自动生效<br>"
                     "• <code>default_chat_model</code> / <code>helper_model</code> / "
                     "<code>fallback_chat_model</code> / <code>embedding_provider</code>：模型配置"
                 ),
@@ -30,7 +30,7 @@ class SystemConfigAdmin(admin.ModelAdmin):
 class AIModelInline(admin.TabularInline):
     model = AIModel
     extra = 1
-    fields = ("name", "capabilities", "is_enabled", "sort_order")
+    fields = ("name", "capabilities", "context_window_limit", "is_enabled", "sort_order")
     ordering = ("sort_order", "name")
     verbose_name = "LLM 模型"
     verbose_name_plural = "LLM 模型列表"
@@ -145,10 +145,24 @@ class AIProviderAdmin(admin.ModelAdmin):
 
 @admin.register(AIModel)
 class AIModelAdmin(admin.ModelAdmin):
-    list_display = ("__str__", "name", "provider", "is_enabled", "sort_order")
+    list_display = ("__str__", "name", "provider", "context_window_limit", "is_enabled", "sort_order")
     list_filter = ("provider", "is_enabled")
     search_fields = ("name",)
     readonly_fields = ("created_at",)
+    fieldsets = (
+        (
+            "模型配置",
+            {
+                "fields": ("provider", "name", "capabilities", "context_window_limit", "is_enabled", "sort_order"),
+                "description": (
+                    "<code>context_window_limit</code>：管理员允许的该模型最大上下文窗口（tokens）。"
+                    "0 表示使用内置默认表；如 DeepSeek 开放 1M 填 1048576。"
+                    "用户端会话窗口档位不能超过此值。"
+                ),
+            },
+        ),
+        ("元信息", {"fields": ("created_at",)}),
+    )
 
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)

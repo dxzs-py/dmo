@@ -74,15 +74,36 @@ class AiEngineConfig(AppConfig):
         setup_default_capabilities()
 
         # TokenEstimator 自定义模型窗口表接线（配置驱动，admin 可维护）：
-        # common 层禁止依赖 apps（.importlinter 契约），故由引擎侧注入 loader，
-        # 读取 SystemConfig `model_context_limits`（值形如 {"模型名或前缀": 窗口tokens}）。
-        # admin 编辑该键后 ≤60s（TokenEstimator TTL）自动生效，无需改代码。
+        # common 层禁止依赖 apps（.importlinter 契约），故由引擎侧注入 loader。
+        # 两个来源（精确名优先）：
+        #   1. AIModel.context_window_limit —— admin 的 LLM 模型页逐模型配置，主入口
+        #   2. SystemConfig.model_context_limits —— 旧 KV 覆盖（前缀匹配，兼容存量）
+        # admin 编辑后 ≤60s（TokenEstimator TTL）自动生效。
         from Django_xm.common.token_estimator import TokenEstimator
 
         def _load_custom_model_limits() -> dict[str, int] | None:
-            from Django_xm.apps.ai_engine.models import SystemConfig
+            from Django_xm.apps.ai_engine.models import AIModel, SystemConfig
 
-            return SystemConfig.get_value("model_context_limits", default={}) or {}
+            limits: dict[str, int] = {}
+            # SystemConfig 先放（前缀可覆盖），AIModel 精确名后放（优先命中）
+            legacy = SystemConfig.get_value("model_context_limits", default={}) or {}
+            for key, value in legacy.items():
+                try:
+                    iv = int(value)
+                    if iv > 0:
+                        limits[str(key)] = iv
+                except (TypeError, ValueError):
+                    continue
+            # AIModel 用 .values_list 避免异步上下文隐患；loader 在启动/TTL 刷新时
+            # 均由同步上下文调用（common 侧已隔离）
+            try:
+                for name, limit in AIModel.objects.filter(
+                    is_enabled=True, context_window_limit__gt=0
+                ).values_list("name", "context_window_limit"):
+                    limits[str(name)] = int(limit)
+            except Exception as e:
+                logger.warning(f"读取 AIModel 上下文窗口上限失败: {type(e).__name__}: {e}")
+            return limits
 
         TokenEstimator.set_custom_limits_loader(_load_custom_model_limits)
 
