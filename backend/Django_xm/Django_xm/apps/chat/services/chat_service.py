@@ -226,8 +226,11 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         interrupt_handler,
         broadcast,
         should_stop=None,
-    ) -> None:
+    ) -> dict | None:
         """chat agent 单协程执行（FastAPI 执行服务调用，执行与连接解耦）。
+
+        返回 None 表示会话正常结束；返回 dict 表示业务等待挂起信息
+        （wait_for_subagent，调用方据此注册父 awaiter 并暂停本会话）。
 
         与旧 SSE 流式入口同构，但事件经 broadcast 广播到 WS
         （不 yield 到 SSE），审批中断经 interrupt_handler 挂起等待信令。
