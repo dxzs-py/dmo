@@ -105,24 +105,40 @@ class AISettingsView(APIView):
 
     @extend_schema(exclude=True)
     @staticmethod
-    def _get_context_limits() -> dict[str, int]:
-        """与 TokenEstimator loader 同源的上限映射：AIModel 精确名优先，SystemConfig 兼容。"""
+    def _get_model_limits(field: str) -> dict[str, int]:
+        """AIModel 逐模型字段（精确名，主入口）+ SystemConfig 兼容 KV（前缀）的同源读取。
+
+        field: "context_window_limit" | "max_output_tokens_limit"
+        """
         from Django_xm.apps.ai_engine.models import AIModel
 
         limits: dict[str, int] = {}
-        legacy = SystemConfig.get_value("model_context_limits", default={}) or {}
-        for key, value in legacy.items():
-            try:
-                iv = int(value)
-                if iv > 0:
-                    limits[str(key)] = iv
-            except (TypeError, ValueError):
-                continue
-        for name, limit in AIModel.objects.filter(
-            is_enabled=True, context_window_limit__gt=0
-        ).values_list("name", "context_window_limit"):
+        legacy_key = {
+            "context_window_limit": "model_context_limits",
+            "max_output_tokens_limit": "max_output_tokens_limits",
+        }.get(field)
+        if legacy_key:
+            legacy = SystemConfig.get_value(legacy_key, default={}) or {}
+            for key, value in legacy.items():
+                try:
+                    iv = int(value)
+                    if iv > 0:
+                        limits[str(key)] = iv
+                except (TypeError, ValueError):
+                    continue
+        for name, limit in AIModel.objects.filter(is_enabled=True, **{f"{field}__gt": 0}).values_list(
+            "name", field
+        ):
             limits[str(name)] = int(limit)
         return limits
+
+    @classmethod
+    def _get_context_limits(cls) -> dict[str, int]:
+        return cls._get_model_limits("context_window_limit")
+
+    @classmethod
+    def _get_output_limits(cls) -> dict[str, int]:
+        return cls._get_model_limits("max_output_tokens_limit")
 
     def get(self, request):
         """获取全部 AI 设置"""
@@ -197,9 +213,10 @@ class AISettingsView(APIView):
                 },
                 "indexes": self._get_index_dimensions(),
                 "rag_retrieval": get_rag_runtime_settings(),
-                # 会话级上下文窗口档位上限，供前端 ModelSelector 过滤档位。
-                # 与 TokenEstimator loader 同源：AIModel 精确名（主入口）+ SystemConfig 前缀兼容。
+                # 会话级上下文窗口/输出上限（admin 逐模型配置），供前端 ModelSelector
+                # 过滤档位与限制 Max Tokens。与 TokenEstimator loader 同源。
                 "context_limits": self._get_context_limits(),
+                "output_limits": self._get_output_limits(),
             }
         )
 

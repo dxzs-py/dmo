@@ -30,7 +30,7 @@ class SystemConfigAdmin(admin.ModelAdmin):
 class AIModelInline(admin.TabularInline):
     model = AIModel
     extra = 1
-    fields = ("name", "capabilities", "context_window_limit", "is_enabled", "sort_order")
+    fields = ("name", "capabilities", "context_window_limit", "max_output_tokens_limit", "is_enabled", "sort_order")
     ordering = ("sort_order", "name")
     verbose_name = "LLM 模型"
     verbose_name_plural = "LLM 模型列表"
@@ -145,7 +145,9 @@ class AIProviderAdmin(admin.ModelAdmin):
 
 @admin.register(AIModel)
 class AIModelAdmin(admin.ModelAdmin):
-    list_display = ("__str__", "name", "provider", "context_window_limit", "is_enabled", "sort_order")
+    list_display = (
+        "__str__", "name", "provider", "context_window_limit", "max_output_tokens_limit", "is_enabled", "sort_order",
+    )
     list_filter = ("provider", "is_enabled")
     search_fields = ("name",)
     readonly_fields = ("created_at",)
@@ -153,11 +155,21 @@ class AIModelAdmin(admin.ModelAdmin):
         (
             "模型配置",
             {
-                "fields": ("provider", "name", "capabilities", "context_window_limit", "is_enabled", "sort_order"),
+                "fields": (
+                    "provider",
+                    "name",
+                    "capabilities",
+                    "context_window_limit",
+                    "max_output_tokens_limit",
+                    "is_enabled",
+                    "sort_order",
+                ),
                 "description": (
-                    "<code>context_window_limit</code>：管理员允许的该模型最大上下文窗口（tokens）。"
-                    "0 表示使用内置默认表；如 DeepSeek 开放 1M 填 1048576。"
-                    "用户端会话窗口档位不能超过此值。"
+                    "对齐 DeepSeek Harness 的按模型参数：<br>"
+                    "• <code>context_window_limit</code>：该模型最大上下文窗口（tokens），0=内置默认表。"
+                    "如 DeepSeek 开放 1M 填 1048576。用户端会话窗口档位不能超过此值。<br>"
+                    "• <code>max_output_tokens_limit</code>：该模型单次生成最大输出（tokens），0=系统默认 32768。"
+                    "对 reasoning 模型建议 ≥131072（推理占输出预算）。用户端 Max Tokens 不能超过此值。"
                 ),
             },
         ),

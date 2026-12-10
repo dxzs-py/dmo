@@ -114,6 +114,8 @@ class ContextManager:
         # 会话级上下文窗口：由 create_context_manager 从 start 信令透传，
         # 预算分配优先用它；未传时 allocate(limit=None) 退回按模型名查表。
         self._session_context_window: int | None = None
+        # 会话输出上限（W−O 预留）：预算预留至少覆盖会话 max_tokens
+        self._session_max_output_tokens: int | None = None
 
         self._compression_engine: ContextCompressionEngine | None = None
         self._knowledge_graph: ContextKnowledgeGraph | None = None
@@ -288,8 +290,12 @@ class ContextManager:
         mode: str = "full",
         model_name: str | None = None,
         tools_description: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
-        """构建结构化上下文，包含基础上下文、压缩、相关性筛选与预算最终裁剪（A12 兜底）"""
+        """构建结构化上下文，包含基础上下文、压缩、相关性筛选与预算最终裁剪（A12 兜底）
+
+        max_output_tokens：会话输出上限（W−O 语义），预算预留取 max(比例, 该值)。
+        """
         # 支持 BaseMessage 列表输入（自动转换为 Dict 列表）
         from langchain_core.messages import BaseMessage
 
@@ -303,7 +309,11 @@ class ContextManager:
         pruned_messages = self.mark_long_term(pruned_messages)
 
         resolved_model = model_name or self.config.model_name or ""
-        self._token_budget_manager.allocate(resolved_model, limit=self._session_context_window)
+        self._token_budget_manager.allocate(
+            resolved_model,
+            limit=self._session_context_window,
+            output_reserve=max_output_tokens or self._session_max_output_tokens,
+        )
 
         ctx = self._build_base_context(pruned_messages, query, mode, tools_description)
 

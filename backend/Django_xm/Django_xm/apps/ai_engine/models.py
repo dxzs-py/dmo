@@ -167,6 +167,11 @@ class AIModel(models.Model):
         verbose_name="上下文窗口上限(tokens)",
         help_text="管理员允许的该模型最大上下文窗口；0=用内置默认表。如 DeepSeek 开 1M 填 1048576",
     )
+    max_output_tokens_limit = models.IntegerField(
+        default=0,
+        verbose_name="输出上限(tokens)",
+        help_text="该模型单次生成最大输出 token 数（对齐 DeepSeek Harness 的 maxTokens）；0=系统默认 32768",
+    )
     is_enabled = models.BooleanField(default=True, verbose_name="是否启用")
     sort_order = models.IntegerField(default=0, verbose_name="排序权重")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")

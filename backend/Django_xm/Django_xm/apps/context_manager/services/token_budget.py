@@ -252,14 +252,28 @@ class TokenBudgetManager:
         self._current_template: str = "default"
         self._lock = threading.Lock()
 
-    def allocate(self, model_name: str, template: str = "default", limit: int | None = None) -> None:
-        """分配预算。limit 为会话级窗口（已 clamp），未传时按 model_name 查表兼容。"""
+    def allocate(
+        self,
+        model_name: str,
+        template: str = "default",
+        limit: int | None = None,
+        output_reserve: int | None = None,
+    ) -> None:
+        """分配预算。limit 为会话级窗口（已 clamp），未传时按 model_name 查表兼容。
+
+        输出预留（对齐 DeepSeek Harness 的 W−O 语义）：取「比例预留」与「会话
+        max_tokens 实际预留」的较大者——用户把输出上限调大时，历史可用空间
+        相应收窄，避免输出挤占输入后触发模型侧截断。
+        """
         with self._lock:
             self._current_template = template
             ratios = self._resolve_template(template)
             self._model_name = model_name
             self._model_limit = limit or TokenEstimator.get_model_limit(model_name)
-            self._total_budget = int(self._model_limit * (1 - OUTPUT_RESERVE_RATIO))
+            ratio_reserve = int(self._model_limit * OUTPUT_RESERVE_RATIO)
+            abs_reserve = int(output_reserve) if output_reserve and output_reserve > 0 else 0
+            reserve = max(ratio_reserve, abs_reserve)
+            self._total_budget = max(1, self._model_limit - reserve)
             self._allocations = {}
             for section, ratio in ratios.items():
                 self._allocations[section] = BudgetAllocation(

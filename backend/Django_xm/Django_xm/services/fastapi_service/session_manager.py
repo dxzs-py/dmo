@@ -146,6 +146,26 @@ class SessionManager:
     # ------------------------------------------------------------------
     # 会话管理
     # ------------------------------------------------------------------
+    DEFAULT_OUTPUT_CEILING = 32768
+
+    @staticmethod
+    def _get_output_ceiling(model_name: str) -> int:
+        """模型输出天花板：AIModel.max_output_tokens_limit（admin 逐模型配），
+        0/未配置回退 32768。对齐 DeepSeek Harness 的按模型 maxTokens。"""
+        try:
+            from Django_xm.apps.ai_engine.models import AIModel
+
+            limit = (
+                AIModel.objects.filter(is_enabled=True, name=model_name)
+                .values_list("max_output_tokens_limit", flat=True)
+                .first()
+            )
+            if limit and int(limit) > 0:
+                return int(limit)
+        except Exception as e:
+            logger.debug(f"读取模型输出上限失败，回退默认: {type(e).__name__}: {e}")
+        return SessionManager.DEFAULT_OUTPUT_CEILING
+
     async def start_session(self, payload: dict) -> None:
         """从 start 信令创建会话执行器并启动（幂等：已存在则忽略）。"""
         thread_id = payload.get("thread_id")
@@ -189,6 +209,20 @@ class SessionManager:
                     f"[SessionManager] 上下文窗口: requested={requested}, "
                     f"ceiling={ceiling}, effective={effective}"
                 )
+
+                # 会话输出上限：clamp 到 admin 配置的模型输出上限（0=系统默认 32768）。
+                # 对齐 DeepSeek Harness：maxTokens 按模型配置，防止失控长输出，
+                # 且参与压缩预留（历史可用空间 = 窗口 − 输出预留）。
+                output_ceiling = self._get_output_ceiling(model_name)
+                req_max_tokens = payload.get("max_tokens")
+                if req_max_tokens not in (None, ""):
+                    clamped = min(int(req_max_tokens), output_ceiling)
+                    if clamped != int(req_max_tokens):
+                        logger.info(
+                            f"[SessionManager] 输出上限: requested={req_max_tokens} -> {clamped} "
+                            f"(模型输出天花板 {output_ceiling})"
+                        )
+                    payload["max_tokens"] = clamped
             except Exception as e:
                 logger.warning(f"[SessionManager] 上下文窗口解析失败，回退天花板: {e}")
                 payload["effective_context_window"] = 128000

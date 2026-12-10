@@ -46,6 +46,14 @@ const CONTEXT_WINDOW_PRESETS = [
   { value: 1048576, label: '1M' },
 ]
 const contextLimits = ref({})
+// 按模型输出上限（admin 可配，对齐 DeepSeek Harness 的按模型 maxTokens）：
+// 会话 Max Tokens 输入框的上限跟随它，不再写死 8192
+const outputLimits = ref({})
+const DEFAULT_OUTPUT_LIMIT = 8192
+const outputCeiling = computed(() => {
+  const key = modelStore.currentModelName || ''
+  return Number(outputLimits.value?.[key] || DEFAULT_OUTPUT_LIMIT)
+})
 const modelCeiling = computed(() => {
   const key = modelStore.currentModelName || ''
   return Number(contextLimits.value?.[key] || 128000)
@@ -69,8 +77,9 @@ const loadContextLimits = async () => {
     const res = await modelAPI.getAISettings()
     // axios 拦截器已把 snake_case 转 camelCase：context_limits → contextLimits
     contextLimits.value = res?.data?.data?.contextLimits || {}
+    outputLimits.value = res?.data?.data?.outputLimits || {}
   } catch (e) {
-    logger.warn('加载上下文窗口上限失败:', e)
+    logger.warn('加载模型上限失败:', e)
   }
 }
 onMounted(loadContextLimits)
@@ -298,7 +307,7 @@ onMounted(() => {
                 <el-input-number
                   v-model="localMaxTokens"
                   :min="64"
-                  :max="8192"
+                  :max="outputCeiling"
                   :step="256"
                   size="small"
                   style="width: 120px"
@@ -319,6 +328,7 @@ onMounted(() => {
                   v-model="localContextWindow"
                   size="small"
                   clearable
+                  :teleported="false"
                   :placeholder="`跟随上限 ${ceilingLabel}`"
                   style="width: 130px"
                 >
@@ -363,6 +373,7 @@ onMounted(() => {
                   <el-select
                     :model-value="reasoningEffort"
                     size="small"
+                    :teleported="false"
                     style="width: 100px"
                     @update:model-value="handleReasoningEffortChange"
                   >

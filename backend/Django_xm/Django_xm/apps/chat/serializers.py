@@ -109,7 +109,11 @@ class ChatRequestSerializer(serializers.Serializer):
         required=False, allow_null=True, min_value=0.0, max_value=2.0, help_text="温度参数，0-2之间"
     )
     max_tokens = serializers.IntegerField(
-        required=False, allow_null=True, min_value=1, max_value=32768, help_text="最大生成 token 数"
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=2097152,
+        help_text="会话输出上限（tokens）；实际值由 admin 配置的模型输出上限 clamp",
     )
     context_window = serializers.IntegerField(
         required=False,

@@ -250,7 +250,7 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         # 会话级上下文窗口（SessionManager 已按 admin 天花板 clamp）在执行期
         # 一次性应用到 ContextService / usage，确保压缩/预算/统计口径一致。
         effective_window = data.get("effective_context_window")
-        self._context_service.apply_context_window(effective_window)
+        self._context_service.apply_context_window(effective_window, data.get("max_tokens"))
 
         tracker_model_id = model_name or ai_settings.openai_model
         usage_tracker = create_usage_tracker(model_id=tracker_model_id, context_window=effective_window)

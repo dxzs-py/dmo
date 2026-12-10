@@ -76,14 +76,15 @@ class ContextService:
         except Exception as e:
             logger.warning(f"ContextService: ContextManager 初始化失败: {e}")
 
-    def apply_context_window(self, window: int | None) -> None:
-        """执行期设置会话窗口（start 信令解析后的 effective 值）。"""
+    def apply_context_window(self, window: int | None, max_output_tokens: int | None = None) -> None:
+        """执行期设置会话窗口与输出预留（start 信令解析后的 effective 值）。"""
         if not window:
             return
         self._context_window = window
         if self._context_manager is not None:
             cm = self._context_manager
             cm._session_context_window = window
+            cm._session_max_output_tokens = max_output_tokens
             # 压缩引擎在 ContextManager 构造时已建好，这里同步更新其窗口；
             # trigger_threshold 是 max_context_tokens 的派生属性，会自动跟着变。
             engine = getattr(cm, "_compression_engine", None)
