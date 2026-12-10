@@ -97,7 +97,9 @@ const loadContextLimits = async () => {
 
     // 会话输出上限默认值来自设置页的全局默认（不是本地硬编码）。
     // 只在组件挂载时应用一次；用户在本页手动调整后不会被再次覆盖。
-    const globalDefault = Number(data.defaultMaxOutputTokens)
+    // 注意：后端把该值放在 current 对象里（current.default_max_output_tokens），
+    // 不是 data 顶层。axios 拦截器 camelCase 化后是 data.current.defaultMaxOutputTokens。
+    const globalDefault = Number(data.current?.defaultMaxOutputTokens)
     if (globalDefault > 0) {
       const bounds = outputBounds.value?.[modelStore.currentModelName] || {}
       const lo = Number(bounds.min) || DEFAULT_OUTPUT_MIN
