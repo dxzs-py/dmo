@@ -800,15 +800,27 @@ class ContextManager:
             if not items:
                 return ""
 
-            contexts = []
+            # 批量取向量：原实现逐条调 _compute_relevance，内部每条 2 次 embed_query
+            # （N×2 次串行远程调用）。这里改为 query 1 次 + summaries 1 次批量，
+            # 评分系数与阈值完全复用 _combine_relevance，不改变相关性口径。
+            summaries: list[str] = []
+            entities_list: list[list[str]] = []
             for item in items:
                 data = item.value if hasattr(item, "value") else item
                 summary = data.get("summary", "")
                 entities = data.get("key_entities", [])
                 if summary:
-                    relevance = self._compute_relevance(query, summary, entities)
-                    if relevance > 0.1:
-                        contexts.append((relevance, summary))
+                    summaries.append(summary)
+                    entities_list.append(entities)
+
+            embedding_scores = self._compute_embedding_scores_batch(query, summaries) if summaries else []
+            contexts = []
+            for summary, entities, embedding_score in zip(
+                summaries, entities_list, embedding_scores, strict=True
+            ):
+                relevance = self._combine_relevance(query, summary, entities, embedding_score)
+                if relevance > 0.1:
+                    contexts.append((relevance, summary))
 
             contexts.sort(key=lambda x: x[0], reverse=True)
             if contexts:
@@ -881,6 +893,94 @@ class ContextManager:
         except Exception as e:
             logger.debug(f"Embedding 语义相似度计算失败，回退词重叠: {e}")
             return None
+
+    @staticmethod
+    def _combine_relevance(
+        query: str, summary: str, entities: list[str], embedding_score: float | None
+    ) -> float:
+        """合并词重叠/实体匹配/Embedding 三项分数。
+
+        评分系数与回退口径与 _compute_relevance 完全一致；差别只在于 embedding_score
+        由调用方预先批量算好传入，避免每条摘要各做一次 embed_query。
+        """
+        query_lower = query.lower()
+        summary_words = set(summary.lower().split())
+        query_words = set(query_lower.split())
+        overlap = summary_words & query_words
+        word_overlap_score = len(overlap) / len(query_words) * 1.0 if query_words else 0.0
+
+        entity_score = 0.0
+        for entity in entities:
+            if entity.lower() in query_lower:
+                entity_score += 0.3
+        entity_score = min(1.0, entity_score)
+
+        if embedding_score is not None:
+            return min(1.0, 0.3 * word_overlap_score + 0.3 * entity_score + 0.4 * embedding_score)
+
+        # Embedding 不可用时回退到纯词重叠计算（与 _compute_relevance 的 else 分支一致）
+        score = 0.0
+        for entity in entities:
+            if entity.lower() in query_lower:
+                score += 0.3
+        if query_words:
+            score += len(overlap) / len(query_words) * 0.5
+        return min(1.0, score)
+
+    @staticmethod
+    def _compute_embedding_scores_batch(query: str, summaries: list[str]) -> list[float | None]:
+        """批量计算 query 与多条摘要的余弦相似度；不可用时返回等长 None 列表。
+
+        调用次数：query 1 次 embed_query + summaries 1 次 embed_documents。
+        退化路径：批量接口不可用/失败时，query 向量仍复用，summaries 逐条 embed_query。
+        """
+        import numpy as np
+
+        embedding_provider = get_embedding_provider()
+        if embedding_provider is None:
+            logger.debug("Embedding 语义相似度计算失败，回退词重叠: Embedding 提供者未注册")
+            return [None] * len(summaries)
+        try:
+            embeddings = embedding_provider()
+            query_vec = np.array(embeddings.embed_query(query), dtype=float)
+            query_norm = np.linalg.norm(query_vec)
+            if query_norm == 0:
+                return [None] * len(summaries)
+
+            doc_vecs: list | None = None
+            if hasattr(embeddings, "embed_documents"):
+                try:
+                    doc_vecs = [
+                        np.array(vec, dtype=float) for vec in embeddings.embed_documents(summaries)
+                    ]
+                except Exception as e:
+                    logger.debug(f"embed_documents 批量失败，退化为逐条 embed_query: {e}")
+            if doc_vecs is None:
+                doc_vecs = [np.array(embeddings.embed_query(s), dtype=float) for s in summaries]
+
+            # 长度对齐：某些 provider 可能返回与输入不等长的向量列表。
+            # 不补齐会让调用方 zip(strict=True) 抛 ValueError，进而整段注入被
+            # 外层 except 吞成空串——比原逐条实现（单条失败只影响单条）更脆弱。
+            if len(doc_vecs) != len(summaries):
+                logger.debug(
+                    f"Embedding 批量返回数量不符 ({len(doc_vecs)}/{len(summaries)})，对齐后按缺失项回退词重叠"
+                )
+                doc_vecs = (doc_vecs + [None] * len(summaries))[: len(summaries)]
+
+            scores: list[float | None] = []
+            for vec in doc_vecs:
+                if vec is None:
+                    scores.append(None)
+                    continue
+                norm = np.linalg.norm(vec)
+                if norm == 0:
+                    scores.append(None)
+                else:
+                    scores.append(float(np.dot(query_vec, vec) / (query_norm * norm)))
+            return scores
+        except Exception as e:
+            logger.debug(f"Embedding 批量相似度计算失败，回退词重叠: {e}")
+            return [None] * len(summaries)
 
     def _ensure_store(self):
         """获取 LangGraph Store（环 1 消边：原直连 ai_engine checkpointer_factory，
