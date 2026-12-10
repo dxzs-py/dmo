@@ -175,13 +175,17 @@ def extract_turn_facts(
         # 用纯文本 JSON 而非 with_structured_output：后者在部分 provider 上返回空，
         # 会触发 fallback 落到本地 Ollama（分钟级）。手工解析对模型能力要求最低。
         model = provider()
-        # helper model 默认 max_tokens=1024（llm_factory.py:673）。reasoning 模型
-        # （如 deepseek-flash）推理会吃掉大部分预算，导致 content 为空或被截断成
-        # 半截 JSON。实测默认 4 次里 3 次不完整，bind 到 4096 后 4/4 完整。
-        try:
-            model = model.bind(max_tokens=4096)
-        except Exception as e:
-            logger.debug(f"抽取模型不支持 bind(max_tokens)，沿用默认预算: {e}")
+        # max_tokens 来自设置页（SystemConfig.helper_model.max_tokens），
+        # get_helper_model() 已读取并绑定到模型。存量配置没有该字段时会落到
+        # settings 默认 1024，reasoning 模型下会截断结构化输出——只在预算
+        # 明确偏低时兜底抬高，用户设置 >=4096 时原样尊重。
+        configured = getattr(model, "max_tokens", None)
+        if configured is None or (isinstance(configured, int) and configured < 4096):
+            try:
+                model = model.bind(max_tokens=4096)
+                logger.debug(f"抽取模型输出预算 {configured} 偏低，兜底 4096（请在设置页调大）")
+            except Exception as e:
+                logger.debug(f"抽取模型不支持 bind(max_tokens)，沿用默认值: {e}")
 
         for attempt in range(2):
             response = model.invoke([{"role": "user", "content": prompt}])

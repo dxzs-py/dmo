@@ -670,7 +670,8 @@ def get_helper_model() -> BaseChatModel | None:
     helper_provider = ""
     helper_model_name = ""
     helper_temp = 0.0
-    helper_max_tokens = 1024
+    helper_max_tokens: int | None = None
+    db_max_tokens: int | None = None
 
     # 1. 优先从 SystemConfig 数据库读取（持久化，重启不丢失）
     try:
@@ -680,6 +681,16 @@ def get_helper_model() -> BaseChatModel | None:
         if helper_config.get("provider_id"):
             helper_provider = helper_config["provider_id"]
             helper_model_name = helper_config.get("model_name", "")
+        # max_tokens 随 helper_model 一起持久化（设置页可改）。reasoning 模型
+        # 需要比 1024 更大的输出预算，否则结构化输出会被截断。
+        raw_db_max_tokens = helper_config.get("max_tokens")
+        if raw_db_max_tokens not in (None, ""):
+            try:
+                parsed = int(raw_db_max_tokens)
+                if 64 <= parsed <= 131072:
+                    db_max_tokens = parsed
+            except (TypeError, ValueError):
+                logger.debug("helper_model.max_tokens 配置非法，忽略并回退到 settings")
     except Exception:
         # 配置读取失败时回退到运行时内存，不影响主流程
         logger.debug("读取 helper_model 配置失败，回退到运行时内存")
@@ -689,7 +700,8 @@ def get_helper_model() -> BaseChatModel | None:
         helper_provider = getattr(django_settings, "AI_HELPER_MODEL_PROVIDER", "")
         helper_model_name = getattr(django_settings, "AI_HELPER_MODEL_NAME", "")
     helper_temp = getattr(django_settings, "AI_HELPER_MODEL_TEMPERATURE", 0.0)
-    helper_max_tokens = getattr(django_settings, "AI_HELPER_MODEL_MAX_TOKENS", 1024)
+    # 优先级：SystemConfig（设置页）> settings（.env）> 代码默认 1024
+    helper_max_tokens = db_max_tokens or getattr(django_settings, "AI_HELPER_MODEL_MAX_TOKENS", 1024)
 
     def _wrap_with_fallback(primary: BaseChatModel, provider: str, model: str) -> BaseChatModel:
         """将辅助模型包装为 LazyFallbackChatModel"""

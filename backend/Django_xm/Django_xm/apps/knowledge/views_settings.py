@@ -134,6 +134,9 @@ class AISettingsView(APIView):
             "provider_id": helper_config.get("provider_id", "") or runtime_helper_provider or "",
             "model_name": helper_config.get("model_name", "") or runtime_helper_model or "",
             "is_auto": not (helper_config.get("provider_id") or runtime_helper_provider),
+            # 未设置时回显 settings 默认值，前端输入框不会空白
+            "max_tokens": helper_config.get("max_tokens")
+            or getattr(django_settings, "AI_HELPER_MODEL_MAX_TOKENS", 1024),
         }
         current_embedding = {
             "provider_id": embedding_config.get("provider_id", "") or "",
@@ -253,6 +256,15 @@ class AISettingsView(APIView):
             model_name = helper_model.get("model_name", "")
             if provider_id and not is_provider_valid(provider_id):
                 raise BaseAppError(f"未知的 LLM provider: {provider_id}", business_code=ErrorCode.INVALID_PARAMS)
+            # max_tokens：输出上限。reasoning 模型会吃掉大部分预算，1024 容易
+            # 导致结构化输出被截断。范围对齐前端 el-input-number（64-131072）。
+            raw_max_tokens = helper_model.get("max_tokens")
+            try:
+                max_tokens = int(raw_max_tokens) if raw_max_tokens not in (None, "") else 4096
+            except (TypeError, ValueError):
+                raise BaseAppError("辅助模型 max_tokens 必须是整数", business_code=ErrorCode.INVALID_PARAMS)
+            if not 64 <= max_tokens <= 131072:
+                raise BaseAppError("辅助模型 max_tokens 必须在 64-131072 之间", business_code=ErrorCode.INVALID_PARAMS)
             # 空字符串视为重置，存 null
             if provider_id:
                 SystemConfig.set_value(
@@ -260,6 +272,7 @@ class AISettingsView(APIView):
                     {
                         "provider_id": provider_id,
                         "model_name": model_name,
+                        "max_tokens": max_tokens,
                     },
                 )
             else:

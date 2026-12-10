@@ -178,7 +178,22 @@
                 />
               </el-select>
             </div>
-            <div class="form-tip">用于循环检测、内容审核等后台任务</div>
+            <div class="form-tip">用于循环检测、内容审核、长期记忆抽取等后台任务</div>
+            <div class="param-row">
+              <span class="param-label">输出上限</span>
+              <el-input-number
+                v-model="helperForm.maxTokens"
+                :min="64"
+                :max="131072"
+                :step="1024"
+                controls-position="right"
+                class="param-input"
+              />
+              <span class="param-unit">tokens</span>
+              <el-tooltip content="单次生成的最大 token 数。reasoning 模型推理会占用该预算，建议 4096 以上；过小会导致长期记忆抽取输出被截断。" placement="top">
+                <span class="param-help">?</span>
+              </el-tooltip>
+            </div>
           </el-form-item>
 
           <el-form-item>
@@ -540,6 +555,7 @@ const fallbackChatForm = reactive({
 const helperForm = reactive({
   providerId: '',
   modelName: '',
+  maxTokens: 4096,
 })
 
 const currentChatModels = computed(() => {
@@ -599,6 +615,7 @@ const saveChatModels = async () => {
       helperModel: {
         providerId: helperForm.providerId,
         modelName: helperForm.modelName,
+        maxTokens: helperForm.maxTokens,
       },
     })
     ElMessage.success('聊天模型配置已保存')
@@ -960,6 +977,7 @@ onMounted(async () => {
       if (current.helperModel) {
         helperForm.providerId = current.helperModel?.providerId || ''
         helperForm.modelName = current.helperModel?.modelName || ''
+        helperForm.maxTokens = Number(current.helperModel?.maxTokens) || 4096
       }
 
       applyRagSettings(data.ragRetrieval)
@@ -1016,6 +1034,40 @@ onMounted(async () => {
   color: var(--el-text-color-secondary);
   margin-top: 4px;
   line-height: 1.4;
+}
+
+.param-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.param-label {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.param-input {
+  width: 160px;
+}
+
+.param-unit {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.param-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  cursor: help;
 }
 
 .dimension-info {
