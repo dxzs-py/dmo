@@ -147,24 +147,46 @@ class SessionManager:
     # 会话管理
     # ------------------------------------------------------------------
     DEFAULT_OUTPUT_CEILING = 32768
+    DEFAULT_OUTPUT_FLOOR = 64
+    DEFAULT_CONTEXT_CEILING = 128000
+    DEFAULT_CONTEXT_FLOOR = 32768
 
     @staticmethod
-    def _get_output_ceiling(model_name: str) -> int:
-        """模型输出天花板：AIModel.max_output_tokens_limit（admin 逐模型配），
-        0/未配置回退 32768。对齐 DeepSeek Harness 的按模型 maxTokens。"""
+    def _get_model_bounds(model_name: str) -> tuple[int, int, int, int]:
+        """返回 (out_min, out_max, ctx_min, ctx_max)，均来自 admin 逐模型配置。"""
         try:
             from Django_xm.apps.ai_engine.models import AIModel
 
-            limit = (
+            row = (
                 AIModel.objects.filter(is_enabled=True, name=model_name)
-                .values_list("max_output_tokens_limit", flat=True)
+                .values_list(
+                    "max_output_tokens_min", "max_output_tokens_limit",
+                    "context_window_min", "context_window_limit",
+                )
                 .first()
             )
-            if limit and int(limit) > 0:
-                return int(limit)
+            if row:
+                out_min = int(row[0] or 0) or SessionManager.DEFAULT_OUTPUT_FLOOR
+                out_max = int(row[1] or 0) or SessionManager.DEFAULT_OUTPUT_CEILING
+                ctx_min = int(row[2] or 0) or SessionManager.DEFAULT_CONTEXT_FLOOR
+                ctx_max = int(row[3] or 0) or SessionManager.DEFAULT_CONTEXT_CEILING
+                if out_min > out_max:
+                    out_min = out_max
+                if ctx_min > ctx_max:
+                    ctx_min = ctx_max
+                return out_min, out_max, ctx_min, ctx_max
         except Exception as e:
-            logger.debug(f"读取模型输出上限失败，回退默认: {type(e).__name__}: {e}")
-        return SessionManager.DEFAULT_OUTPUT_CEILING
+            logger.debug(f"读取模型上下限失败，回退系统默认: {type(e).__name__}: {e}")
+        return (
+            SessionManager.DEFAULT_OUTPUT_FLOOR,
+            SessionManager.DEFAULT_OUTPUT_CEILING,
+            SessionManager.DEFAULT_CONTEXT_FLOOR,
+            SessionManager.DEFAULT_CONTEXT_CEILING,
+        )
+
+    @staticmethod
+    def _get_output_ceiling(model_name: str) -> int:
+        return SessionManager._get_model_bounds(model_name)[1]
 
     async def start_session(self, payload: dict) -> None:
         """从 start 信令创建会话执行器并启动（幂等：已存在则忽略）。"""
@@ -189,43 +211,41 @@ class SessionManager:
             logger.info(f"[SessionManager] 任务已取消，拒绝启动: thread_id={thread_id}")
             return
 
-        # 会话上下文窗口：start 信令唯一入口解析一次，clamp 到 admin 天花板。
-        # 全链路（压缩/预算/middleware/usage）只读解析后的 effective 值，
-        # 避免各处各自按 model_name 重算导致口径不一致。
+        # start 信令唯一入口解析一次：会话值 clamp 到 admin 的 [min, max] 区间。
+        # 全链路（压缩/预算/middleware/usage）只读解析后的 effective 值。
         if payload.get("session_type") == SESSION_TYPE_CHAT:
             try:
-                from Django_xm.common.token_estimator import TokenEstimator
+                from Django_xm.apps.ai_engine.models import SystemConfig
 
                 model_name = payload.get("model_name") or ""
-                ceiling = TokenEstimator.get_model_ceiling(model_name)
-                requested = payload.get("context_window")
-                effective = (
-                    min(max(int(requested), 32768), ceiling)
-                    if requested not in (None, "")
-                    else ceiling
-                )
-                payload["effective_context_window"] = effective
-                logger.info(
-                    f"[SessionManager] 上下文窗口: requested={requested}, "
-                    f"ceiling={ceiling}, effective={effective}"
-                )
+                out_min, out_max, ctx_min, ctx_max = self._get_model_bounds(model_name)
 
-                # 会话输出上限：clamp 到 admin 配置的模型输出上限（0=系统默认 32768）。
-                # 对齐 DeepSeek Harness：maxTokens 按模型配置，防止失控长输出，
-                # 且参与压缩预留（历史可用空间 = 窗口 − 输出预留）。
-                output_ceiling = self._get_output_ceiling(model_name)
-                req_max_tokens = payload.get("max_tokens")
-                if req_max_tokens not in (None, ""):
-                    clamped = min(int(req_max_tokens), output_ceiling)
-                    if clamped != int(req_max_tokens):
-                        logger.info(
-                            f"[SessionManager] 输出上限: requested={req_max_tokens} -> {clamped} "
-                            f"(模型输出天花板 {output_ceiling})"
-                        )
-                    payload["max_tokens"] = clamped
+                # 上下文窗口
+                requested_ctx = payload.get("context_window")
+                effective_ctx = (
+                    min(max(int(requested_ctx), ctx_min), ctx_max)
+                    if requested_ctx not in (None, "")
+                    else ctx_max
+                )
+                payload["effective_context_window"] = effective_ctx
+
+                # 输出上限：未传时用设置页的全局默认；再 clamp 到 [out_min, out_max]
+                global_default = int(
+                    (SystemConfig.get_value("default_max_output_tokens", {}) or {}).get("value") or 32768
+                )
+                req_out = payload.get("max_tokens")
+                raw_out = int(req_out) if req_out not in (None, "") else global_default
+                effective_out = min(max(raw_out, out_min), out_max)
+                payload["max_tokens"] = effective_out
+
+                logger.info(
+                    f"[SessionManager] 窗口: ctx={effective_ctx}[{ctx_min},{ctx_max}], "
+                    f"output={effective_out}[{out_min},{out_max}] (requested={req_out or 'global'})"
+                )
             except Exception as e:
-                logger.warning(f"[SessionManager] 上下文窗口解析失败，回退天花板: {e}")
+                logger.warning(f"[SessionManager] 模型边界解析失败，回退系统默认: {e}")
                 payload["effective_context_window"] = 128000
+                payload["max_tokens"] = 32768
 
         executor = SessionExecutor(
             self,

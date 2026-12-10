@@ -45,32 +45,42 @@ const CONTEXT_WINDOW_PRESETS = [
   { value: 200000, label: '200K' },
   { value: 1048576, label: '1M' },
 ]
-const contextLimits = ref({})
-// 按模型输出上限（admin 可配，对齐 DeepSeek Harness 的按模型 maxTokens）：
-// 会话 Max Tokens 输入框的上限跟随它，不再写死 8192
-const outputLimits = ref({})
-// 与后端 SessionManager.DEFAULT_OUTPUT_CEILING 保持一致（admin 未配置时的天花板）
-const DEFAULT_OUTPUT_LIMIT = 32768
-const outputCeiling = computed(() => {
+const contextBounds = ref({})
+// admin 逐模型 [min, max]：会话输出上限必须在区间内
+const outputBounds = ref({})
+const DEFAULT_OUTPUT_MIN = 64
+const DEFAULT_OUTPUT_MAX = 32768
+const currentOutputBounds = computed(() => {
   const key = modelStore.currentModelName || ''
-  return Number(outputLimits.value?.[key] || DEFAULT_OUTPUT_LIMIT)
+  const b = outputBounds.value?.[key] || {}
+  return {
+    min: Number(b.min) || DEFAULT_OUTPUT_MIN,
+    max: Number(b.max) || DEFAULT_OUTPUT_MAX,
+  }
 })
+const outputCeiling = computed(() => currentOutputBounds.value.max)
 // 天花板变化时（切换模型 / 拉到 admin 配置），当前值不能超过它
-watch(outputCeiling, (ceiling) => {
-  if (modelStore.maxTokens > ceiling) modelStore.setMaxTokens(ceiling)
+watch(currentOutputBounds, (bounds) => {
+  if (modelStore.maxTokens > bounds.max) modelStore.setMaxTokens(bounds.max)
+  else if (modelStore.maxTokens < bounds.min) modelStore.setMaxTokens(bounds.min)
 }, { immediate: true })
 const modelCeiling = computed(() => {
   const key = modelStore.currentModelName || ''
-  return Number(contextLimits.value?.[key] || 128000)
+  return Number(contextBounds.value?.[key]?.max || 128000)
 })
-const availableWindows = computed(() => {
-  const ceiling = modelCeiling.value
-  const opts = CONTEXT_WINDOW_PRESETS.filter(w => w.value <= ceiling)
-  return opts.length ? opts : [{ value: Math.min(32768, ceiling), label: '最小' }]
+const modelFloor = computed(() => {
+  const key = modelStore.currentModelName || ''
+  return Number(contextBounds.value?.[key]?.min || 32768)
 })
 const ceilingLabel = computed(() => {
   const c = modelCeiling.value
   return c >= 1048576 ? '1M' : c >= 200000 ? '200K' : c >= 128000 ? '128K' : `${Math.round(c / 1000)}K`
+})
+const availableWindows = computed(() => {
+  const floor = modelFloor.value
+  const ceiling = modelCeiling.value
+  const opts = CONTEXT_WINDOW_PRESETS.filter(w => w.value >= floor && w.value <= ceiling)
+  return opts.length ? opts : [{ value: ceiling, label: `上限 ${ceilingLabel.value}` }]
 })
 const localContextWindow = computed({
   get: () => modelStore.contextWindow ?? null,
@@ -80,9 +90,9 @@ const localContextWindow = computed({
 const loadContextLimits = async () => {
   try {
     const res = await modelAPI.getAISettings()
-    // axios 拦截器已把 snake_case 转 camelCase：context_limits → contextLimits
-    contextLimits.value = res?.data?.data?.contextLimits || {}
-    outputLimits.value = res?.data?.data?.outputLimits || {}
+    // axios 拦截器已把 snake_case 转 camelCase：context_bounds → contextBounds
+    contextBounds.value = res?.data?.data?.contextBounds || {}
+    outputBounds.value = res?.data?.data?.outputBounds || {}
   } catch (e) {
     logger.warn('加载模型上限失败:', e)
   }
@@ -311,8 +321,8 @@ onMounted(() => {
               <div class="param-control">
                 <el-input-number
                   v-model="localMaxTokens"
-                  :min="64"
-                  :max="outputCeiling"
+                  :min="currentOutputBounds.min"
+                  :max="currentOutputBounds.max"
                   :step="256"
                   size="small"
                   style="width: 120px"

@@ -105,45 +105,63 @@ class AISettingsView(APIView):
 
     @extend_schema(exclude=True)
     @staticmethod
-    def _get_model_limits(field: str) -> dict[str, int]:
-        """AIModel 逐模型字段（精确名，主入口）+ SystemConfig 兼容 KV（前缀）的同源读取。
+    def _get_model_bounds(kind: str) -> dict[str, dict[str, int]]:
+        """按模型的 [min, max] 边界（AIModel 主入口 + SystemConfig 兼容）。
 
-        field: "context_window_limit" | "max_output_tokens_limit"
+        kind: "context" | "output"
+        返回 {model_name: {"min": int, "max": int}}
         """
         from Django_xm.apps.ai_engine.models import AIModel
 
-        limits: dict[str, int] = {}
-        legacy_key = {
-            "context_window_limit": "model_context_limits",
-            "max_output_tokens_limit": "max_output_tokens_limits",
-        }.get(field)
-        if legacy_key:
-            legacy = SystemConfig.get_value(legacy_key, default={}) or {}
-            for key, value in legacy.items():
-                try:
-                    iv = int(value)
-                    if iv > 0:
-                        limits[str(key)] = iv
-                except (TypeError, ValueError):
-                    continue
-        # 所有启用模型都带上实际天花板：admin 配了用它，没配回落系统默认。
-        # 这样前端不必猜后端兜底（避免前端 8192 / 后端 32768 这类漂移）。
-        system_default = {
-            "context_window_limit": 128000,
-            "max_output_tokens_limit": 32768,
-        }.get(field, 128000)
-        for name, limit in AIModel.objects.filter(is_enabled=True).values_list("name", field):
-            iv = int(limit or 0)
-            limits[str(name)] = iv if iv > 0 else system_default
-        return limits
+        max_field = "context_window_limit" if kind == "context" else "max_output_tokens_limit"
+        min_field = "context_window_min" if kind == "context" else "max_output_tokens_min"
+        sys_min = 32768 if kind == "context" else 64
+        sys_max = 128000 if kind == "context" else 32768
+        legacy_key = "model_context_limits" if kind == "context" else "max_output_tokens_limits"
+
+        legacy: dict[str, int] = {}
+        raw = SystemConfig.get_value(legacy_key, default={}) or {}
+        for key, value in raw.items():
+            try:
+                iv = int(value)
+                if iv > 0:
+                    legacy[str(key)] = iv
+            except (TypeError, ValueError):
+                continue
+
+        bounds: dict[str, dict[str, int]] = {}
+        for name, lo, hi in AIModel.objects.filter(is_enabled=True).values_list(
+            "name", min_field, max_field
+        ):
+            lower = int(lo or 0) or sys_min
+            upper = int(hi or 0) or legacy.get(str(name), sys_max)
+            if lower > upper:
+                lower = upper
+            bounds[str(name)] = {"min": lower, "max": upper}
+        # 兼容只存在于 legacy 但不在 AIModel 表的模型名
+        for name, upper in legacy.items():
+            if name not in bounds:
+                bounds[name] = {"min": sys_min, "max": upper}
+        return bounds
 
     @classmethod
-    def _get_context_limits(cls) -> dict[str, int]:
-        return cls._get_model_limits("context_window_limit")
+    def _get_context_bounds(cls) -> dict[str, dict[str, int]]:
+        return cls._get_model_bounds("context")
 
     @classmethod
-    def _get_output_limits(cls) -> dict[str, int]:
-        return cls._get_model_limits("max_output_tokens_limit")
+    def _get_output_bounds(cls) -> dict[str, dict[str, int]]:
+        return cls._get_model_bounds("output")
+
+    @staticmethod
+    def _clamp_to_global_max(value: int, kind: str) -> tuple[int, int | None]:
+        """把全局值 clamp 到所有启用模型的最紧上限，返回 (实际值, 被压低的上限或 None)。"""
+        bounds = AISettingsView._get_model_bounds(kind)
+        if not bounds:
+            return value, None
+        tightest = min(b["max"] for b in bounds.values())
+        if value <= tightest:
+            return value, None
+        return tightest, tightest
 
     def get(self, request):
         """获取全部 AI 设置"""
@@ -156,6 +174,7 @@ class AISettingsView(APIView):
         # 从数据库读取当前配置
         chat_config = SystemConfig.get_value("default_chat_model", {})
         helper_config = SystemConfig.get_value("helper_model", {})
+        default_output_config = SystemConfig.get_value("default_max_output_tokens", {})
         embedding_config = SystemConfig.get_value("embedding_provider", {})
         fallback_chat_config = SystemConfig.get_value("fallback_chat_model", {})
         fallback_embedding_config = SystemConfig.get_value("fallback_embedding_provider", {})
@@ -215,13 +234,16 @@ class AISettingsView(APIView):
                     "helper_model": current_helper,
                     "embedding_provider": current_embedding,
                     "fallback_embedding_provider": current_fallback_embedding,
+                    # 全局默认输出上限（设置页「输出上限」一行）
+                    "default_max_output_tokens": int(
+                        default_output_config.get("value") or default_output_config.get("max_tokens") or 32768
+                    ),
                 },
                 "indexes": self._get_index_dimensions(),
                 "rag_retrieval": get_rag_runtime_settings(),
-                # 会话级上下文窗口/输出上限（admin 逐模型配置），供前端 ModelSelector
-                # 过滤档位与限制 Max Tokens。与 TokenEstimator loader 同源。
-                "context_limits": self._get_context_limits(),
-                "output_limits": self._get_output_limits(),
+                # admin 逐模型 [min, max]，供前端过滤档位与限制输出上限
+                "context_bounds": self._get_context_bounds(),
+                "output_bounds": self._get_output_bounds(),
             }
         )
 
@@ -270,9 +292,24 @@ class AISettingsView(APIView):
         embedding_provider = request.data.get("embedding_provider")
         fallback_embedding = request.data.get("fallback_embedding_provider")
         rag_retrieval = request.data.get("rag_retrieval")
+        raw_default_output = request.data.get("default_max_output_tokens")
 
         dimension_info = None
         rag_updated = None
+        adjusted_output: int | None = None
+
+        # 0a. 全局默认输出上限：前端校验 + 后端兜底 clamp 到所有模型最紧上限
+        if raw_default_output is not None:
+            try:
+                requested_output = int(raw_default_output)
+            except (TypeError, ValueError):
+                raise BaseAppError("输出上限必须是整数", business_code=ErrorCode.INVALID_PARAMS)
+            if not 64 <= requested_output <= 131072:
+                raise BaseAppError("输出上限必须在 64-131072 之间", business_code=ErrorCode.INVALID_PARAMS)
+            final_output, tightest = self._clamp_to_global_max(requested_output, "output")
+            if tightest is not None:
+                adjusted_output = tightest
+            SystemConfig.set_value("default_max_output_tokens", {"value": final_output})
 
         # 0. 保存 RAG 检索增强设置（白名单字段 + 范围归一，即时生效）
         if rag_retrieval is not None:
@@ -461,8 +498,9 @@ class AISettingsView(APIView):
             data={
                 "dimension_info": dimension_info,
                 "rag_retrieval": rag_updated or get_rag_runtime_settings(),
+                "adjusted_output": adjusted_output if adjusted_output is not None else None,
             },
-            message="设置已保存",
+            message="设置已保存" if adjusted_output is None else f"设置已保存；输出上限已压低到 {adjusted_output}",
         )
 
 

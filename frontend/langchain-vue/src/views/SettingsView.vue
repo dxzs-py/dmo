@@ -181,8 +181,26 @@
             <div class="form-tip">用于循环检测、内容审核、长期记忆抽取等后台任务</div>
           </el-form-item>
 
-          <!-- 辅助输出上限：独立一行，避免与下拉挤在一起 -->
+          <!-- 全局默认输出上限：所有新会话的默认值，受 admin 每模型上限约束 -->
           <el-form-item label="输出上限">
+            <div class="param-row">
+              <el-input-number
+                v-model="globalForm.defaultMaxOutputTokens"
+                :min="64"
+                :max="globalOutputCeiling"
+                :step="1024"
+                controls-position="right"
+                class="param-input"
+              />
+              <span class="param-unit">tokens</span>
+              <el-tooltip :content="`新会话默认输出上限；不能超过所有模型上限的最小值 ${globalOutputCeiling}`" placement="top">
+                <span class="param-help">?</span>
+              </el-tooltip>
+            </div>
+          </el-form-item>
+
+          <!-- 辅助模型专用输出上限：独立一行 -->
+          <el-form-item label="辅助输出上限">
             <div class="param-row">
               <el-input-number
                 v-model="helperForm.maxTokens"
@@ -193,7 +211,7 @@
                 class="param-input"
               />
               <span class="param-unit">tokens</span>
-              <el-tooltip content="辅助模型单次生成的最大 token 数。reasoning 模型推理会占用该预算，建议 4096 以上；过小会导致长期记忆抽取输出被截断。" placement="top">
+              <el-tooltip content="辅助模型（摘要/记忆抽取等后台任务）专用输出上限，与全局默认独立" placement="top">
                 <span class="param-help">?</span>
               </el-tooltip>
             </div>
@@ -554,7 +572,14 @@ const fallbackChatForm = reactive({
   modelName: '',
 })
 
-// 辅助模型
+// 全局默认输出上限（所有新会话的默认值）
+const globalForm = reactive({
+  defaultMaxOutputTokens: 32768,
+})
+// 所有模型输出上限的最小值：全局默认不能超过它
+const globalOutputCeiling = ref(32768)
+
+// 辅助模型（独立输出上限）
 const helperForm = reactive({
   providerId: '',
   modelName: '',
@@ -604,9 +629,14 @@ const onHelperProviderChange = (providerId) => {
 }
 
 const saveChatModels = async () => {
+  // 前端先校验：全局默认输出上限不能超过所有模型上限的最小值
+  if (globalForm.defaultMaxOutputTokens > globalOutputCeiling) {
+    ElMessage.warning(`输出上限不能超过 ${globalOutputCeiling}（所有模型上限的最小值），已自动压低`)
+    globalForm.defaultMaxOutputTokens = globalOutputCeiling
+  }
   chatModelSaving.value = true
   try {
-    await modelAPI.updateAISettings({
+    const res = await modelAPI.updateAISettings({
       defaultChatModel: {
         providerId: chatModelForm.providerId,
         modelName: chatModelForm.modelName,
@@ -620,8 +650,15 @@ const saveChatModels = async () => {
         modelName: helperForm.modelName,
         maxTokens: helperForm.maxTokens,
       },
+      defaultMaxOutputTokens: globalForm.defaultMaxOutputTokens,
     })
-    ElMessage.success('聊天模型配置已保存')
+    const adjusted = res?.data?.data?.adjustedOutput
+    if (adjusted) {
+      globalForm.defaultMaxOutputTokens = adjusted
+      ElMessage.warning(`输出上限已由服务端压低到 ${adjusted}`)
+    } else {
+      ElMessage.success('聊天模型配置已保存')
+    }
   } catch (e) {
     logger.error('保存聊天模型配置失败:', e)
     ElMessage.error('保存失败')
@@ -981,6 +1018,14 @@ onMounted(async () => {
         helperForm.providerId = current.helperModel?.providerId || ''
         helperForm.modelName = current.helperModel?.modelName || ''
         helperForm.maxTokens = Number(current.helperModel?.maxTokens) || 4096
+      }
+      globalForm.defaultMaxOutputTokens = Number(current.defaultMaxOutputTokens) || 32768
+      // 全局默认上限 = 所有模型输出 max 的最小值
+      const bounds = data.outputBounds || {}
+      const maxima = Object.values(bounds).map(b => Number(b?.max) || 32768)
+      globalOutputCeiling.value = maxima.length ? Math.min(...maxima) : 32768
+      if (globalForm.defaultMaxOutputTokens > globalOutputCeiling.value) {
+        globalForm.defaultMaxOutputTokens = globalOutputCeiling.value
       }
 
       applyRagSettings(data.ragRetrieval)

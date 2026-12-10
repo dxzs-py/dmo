@@ -30,7 +30,16 @@ class SystemConfigAdmin(admin.ModelAdmin):
 class AIModelInline(admin.TabularInline):
     model = AIModel
     extra = 1
-    fields = ("name", "capabilities", "context_window_limit", "max_output_tokens_limit", "is_enabled", "sort_order")
+    fields = (
+        "name",
+        "capabilities",
+        "context_window_min",
+        "context_window_limit",
+        "max_output_tokens_min",
+        "max_output_tokens_limit",
+        "is_enabled",
+        "sort_order",
+    )
     ordering = ("sort_order", "name")
     verbose_name = "LLM 模型"
     verbose_name_plural = "LLM 模型列表"
@@ -146,7 +155,15 @@ class AIProviderAdmin(admin.ModelAdmin):
 @admin.register(AIModel)
 class AIModelAdmin(admin.ModelAdmin):
     list_display = (
-        "__str__", "name", "provider", "context_window_limit", "max_output_tokens_limit", "is_enabled", "sort_order",
+        "__str__",
+        "name",
+        "provider",
+        "context_window_min",
+        "context_window_limit",
+        "max_output_tokens_min",
+        "max_output_tokens_limit",
+        "is_enabled",
+        "sort_order",
     )
     list_filter = ("provider", "is_enabled")
     search_fields = ("name",)
@@ -159,17 +176,20 @@ class AIModelAdmin(admin.ModelAdmin):
                     "provider",
                     "name",
                     "capabilities",
+                    "context_window_min",
                     "context_window_limit",
+                    "max_output_tokens_min",
                     "max_output_tokens_limit",
                     "is_enabled",
                     "sort_order",
                 ),
                 "description": (
-                    "对齐 DeepSeek Harness 的按模型参数：<br>"
-                    "• <code>context_window_limit</code>：该模型最大上下文窗口（tokens），0=内置默认表。"
-                    "如 DeepSeek 开放 1M 填 1048576。用户端会话窗口档位不能超过此值。<br>"
-                    "• <code>max_output_tokens_limit</code>：该模型单次生成最大输出（tokens），0=系统默认 32768。"
-                    "对 reasoning 模型建议 ≥131072（推理占输出预算）。用户端 Max Tokens 不能超过此值。"
+                    "按模型配置上下限，会话值必须落在 [min, max] 区间内。<br>"
+                    "• 上下文窗口：min=0 用系统默认 32768；max=0 用内置默认表（如 DeepSeek 128000）。"
+                    "要开 1M 把 max 填 1048576。<br>"
+                    "• 输出 token：min=0 用系统默认 64；max=0 用系统默认 32768。"
+                    "reasoning 模型建议 max ≥131072（推理占输出预算）。<br>"
+                    "设置页的「全局默认输出上限」保存时会自动压低到所有模型 max 的最小值。"
                 ),
             },
         ),

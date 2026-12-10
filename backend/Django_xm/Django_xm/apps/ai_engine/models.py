@@ -162,10 +162,20 @@ class AIModel(models.Model):
     capabilities = models.JSONField(
         default=list, blank=True, verbose_name="能力列表", help_text="如 ['tool_calling', 'streaming', 'deep_thinking']"
     )
+    context_window_min = models.IntegerField(
+        default=0,
+        verbose_name="上下文窗口下限(tokens)",
+        help_text="该模型允许的最小上下文窗口；0=系统默认 32768",
+    )
     context_window_limit = models.IntegerField(
         default=0,
         verbose_name="上下文窗口上限(tokens)",
         help_text="管理员允许的该模型最大上下文窗口；0=用内置默认表。如 DeepSeek 开 1M 填 1048576",
+    )
+    max_output_tokens_min = models.IntegerField(
+        default=0,
+        verbose_name="输出下限(tokens)",
+        help_text="该模型允许的最小输出 token 数；0=系统默认 64",
     )
     max_output_tokens_limit = models.IntegerField(
         default=0,
