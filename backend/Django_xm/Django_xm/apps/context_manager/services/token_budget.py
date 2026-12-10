@@ -252,12 +252,13 @@ class TokenBudgetManager:
         self._current_template: str = "default"
         self._lock = threading.Lock()
 
-    def allocate(self, model_name: str, template: str = "default") -> None:
+    def allocate(self, model_name: str, template: str = "default", limit: int | None = None) -> None:
+        """分配预算。limit 为会话级窗口（已 clamp），未传时按 model_name 查表兼容。"""
         with self._lock:
             self._current_template = template
             ratios = self._resolve_template(template)
             self._model_name = model_name
-            self._model_limit = TokenEstimator.get_model_limit(model_name)
+            self._model_limit = limit or TokenEstimator.get_model_limit(model_name)
             self._total_budget = int(self._model_limit * (1 - OUTPUT_RESERVE_RATIO))
             self._allocations = {}
             for section, ratio in ratios.items():

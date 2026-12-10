@@ -38,10 +38,11 @@ class TokenUsage:
 
 
 class UsageTracker:
-    def __init__(self, model_id: str | None = None):
+    def __init__(self, model_id: str | None = None, context_window: int | None = None):
         self.model_id = model_id or app_cfg.openai_model
+        self._context_window = context_window
         self.usage = TokenUsage()
-        logger.debug(f"📊 初始化 UsageTracker: model_id={model_id}")
+        logger.debug(f"📊 初始化 UsageTracker: model_id={model_id}, context_window={context_window}")
 
     def add_input_tokens(self, count: int):
         """添加输入 token 数量"""
@@ -87,7 +88,9 @@ class UsageTracker:
         return self.usage.input_tokens + self.usage.output_tokens + self.usage.reasoning_tokens
 
     def get_max_tokens(self) -> int:
-        """获取模型的最大 token 限制（模型上限统一查询 TokenEstimator 的单一权威表 _MODEL_LIMITS）"""
+        """上下文窗口：会话级值优先，未传时退回 TokenEstimator 查表。"""
+        if self._context_window:
+            return int(self._context_window)
         return TokenEstimator.get_model_limit(
             self.model_id, default=getattr(django_settings, "AI_DEFAULT_MODEL_TOKEN_LIMIT", 128000)
         )
@@ -123,11 +126,13 @@ class UsageTracker:
         )
 
 
-def create_usage_tracker(model_id: str | None = None) -> UsageTracker:
+def create_usage_tracker(
+    model_id: str | None = None, context_window: int | None = None
+) -> UsageTracker:
     if model_id is None:
         model_id = app_cfg.openai_model
 
-    return UsageTracker(model_id=model_id)
+    return UsageTracker(model_id=model_id, context_window=context_window)
 
 
 # ============================================================================

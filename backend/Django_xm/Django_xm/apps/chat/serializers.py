@@ -111,6 +111,13 @@ class ChatRequestSerializer(serializers.Serializer):
     max_tokens = serializers.IntegerField(
         required=False, allow_null=True, min_value=1, max_value=32768, help_text="最大生成 token 数"
     )
+    context_window = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=32768,
+        max_value=2097152,
+        help_text="会话上下文窗口（tokens）；实际值由 admin 天花板 clamp，不会超过上限",
+    )
     research_task_id = serializers.CharField(
         required=False, allow_null=True, max_length=100,
         help_text="关联的深度研究任务ID，用于注入研究上下文"

@@ -3,6 +3,8 @@ import { ref, computed, onMounted, inject } from 'vue'
 import { ElSelect, ElOption, ElOptionGroup, ElInput, ElSwitch, ElButton, ElTooltip, ElTag, ElSlider, ElInputNumber, ElPopover } from 'element-plus'
 import { Check, Loading, Setting, Connection, Warning } from '@element-plus/icons-vue'
 import { useModelStore } from '../../stores/model'
+import { modelAPI } from '../../api/model'
+import { logger } from '../../utils/logger'
 import { ElMessage } from 'element-plus'
 
 defineProps({
@@ -33,6 +35,30 @@ const localMaxTokens = computed({
   get: () => modelStore.maxTokens,
   set: (val) => modelStore.setMaxTokens(val)
 })
+
+// 上下文窗口档位：只展示不超过 admin 天花板的档位；null 表示不指定（用天花板）
+const CONTEXT_WINDOW_PRESETS = [32768, 65536, 131072, 200000, 1048576]
+const contextLimits = ref({})
+const availableWindows = computed(() => {
+  const key = modelStore.currentModelName || ''
+  const ceiling = Number(contextLimits.value?.[key] || 128000)
+  const opts = CONTEXT_WINDOW_PRESETS.filter(w => w <= ceiling)
+  return opts.length ? opts : [Math.min(32768, ceiling)]
+})
+const localContextWindow = computed({
+  get: () => modelStore.contextWindow ?? null,
+  set: (val) => modelStore.setContextWindow?.(val)
+})
+
+const loadContextLimits = async () => {
+  try {
+    const res = await modelAPI.getAISettings()
+    contextLimits.value = res?.data?.data?.context_limits || {}
+  } catch (e) {
+    logger.warn('加载上下文窗口上限失败:', e)
+  }
+}
+onMounted(loadContextLimits)
 
 const selectValue = computed(() => {
   if (!modelStore.currentProviderId) return ''
@@ -263,6 +289,31 @@ onMounted(() => {
                   style="width: 120px"
                   controls-position="right"
                 />
+              </div>
+            </div>
+
+            <div class="param-row">
+              <span class="param-label">
+                上下文窗口
+                <el-tooltip content="当前会话可用的上下文 tokens。档位由管理员上限决定；窗口越大记得越多，但 Token 成本越高。" placement="top">
+                  <el-icon class="param-help"><Warning /></el-icon>
+                </el-tooltip>
+              </span>
+              <div class="param-control">
+                <el-select
+                  v-model="localContextWindow"
+                  size="small"
+                  clearable
+                  placeholder="管理员上限"
+                  style="width: 120px"
+                >
+                  <el-option
+                    v-for="w in availableWindows"
+                    :key="w"
+                    :label="w >= 1048576 ? '1M' : `${Math.round(w / 1024)}K`"
+                    :value="w"
+                  />
+                </el-select>
               </div>
             </div>
           </div>

@@ -71,6 +71,9 @@ class AgentConfig:
     model_name: str | None = None
     temperature: float | None = None
     max_tokens: int | None = None
+    # 会话上下文窗口（tokens）：由 SessionManager 按 admin 天花板 clamp 后写入，
+    # 供压缩 middleware / token budget / usage 显式读取；不参与模型实例创建。
+    context_window: int | None = None
     special_params: dict | None = None
     enable_deep_thinking: bool = False
     tools: list | None = None
@@ -156,6 +159,12 @@ class AgentConfig:
         if self.max_tokens is not None:
             if not isinstance(self.max_tokens, int) or self.max_tokens < 1:
                 raise ConfigValidationError(f"AgentConfig: max_tokens 必须为正整数，当前值: {self.max_tokens}")
+
+        if self.context_window is not None:
+            if not isinstance(self.context_window, int) or not 32768 <= self.context_window <= 2097152:
+                raise ConfigValidationError(
+                    f"AgentConfig: context_window 必须在 32768-2097152 之间，当前值: {self.context_window}"
+                )
 
         if self.tool_config is not None and not isinstance(self.tool_config, dict):
             raise ConfigValidationError("AgentConfig: tool_config 必须为 dict 类型")

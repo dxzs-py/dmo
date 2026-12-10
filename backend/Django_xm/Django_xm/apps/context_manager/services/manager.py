@@ -111,6 +111,9 @@ class ContextManager:
         self.config = config or ContextManagementConfig.from_settings()
         self._store = store
         self._thread_id = thread_id
+        # 会话级上下文窗口：由 create_context_manager 从 start 信令透传，
+        # 预算分配优先用它；未传时 allocate(limit=None) 退回按模型名查表。
+        self._session_context_window: int | None = None
 
         self._compression_engine: ContextCompressionEngine | None = None
         self._knowledge_graph: ContextKnowledgeGraph | None = None
@@ -300,7 +303,7 @@ class ContextManager:
         pruned_messages = self.mark_long_term(pruned_messages)
 
         resolved_model = model_name or self.config.model_name or ""
-        self._token_budget_manager.allocate(resolved_model)
+        self._token_budget_manager.allocate(resolved_model, limit=self._session_context_window)
 
         ctx = self._build_base_context(pruned_messages, query, mode, tools_description)
 
@@ -1050,7 +1053,10 @@ def create_context_manager(
     store=None,
     model_name: str | None = None,
     thread_id: str | None = None,
+    context_window: int | None = None,
 ) -> ContextManager:
     config = ContextManagementConfig.from_settings()
     config.model_name = model_name
-    return ContextManager(user_id=user_id, config=config, store=store, thread_id=thread_id)
+    manager = ContextManager(user_id=user_id, config=config, store=store, thread_id=thread_id)
+    manager._session_context_window = context_window
+    return manager

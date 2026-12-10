@@ -177,6 +177,8 @@ class AISettingsView(APIView):
                 },
                 "indexes": self._get_index_dimensions(),
                 "rag_retrieval": get_rag_runtime_settings(),
+                # 会话级上下文窗口档位上限（admin 可配），供前端 ModelSelector 过滤可选档位
+                "context_limits": dict(SystemConfig.get_value("model_context_limits", {}) or {}),
             }
         )
 

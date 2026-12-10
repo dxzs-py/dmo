@@ -42,9 +42,15 @@ def build_context_degradation_events(metadata: dict[str, Any]) -> list[dict[str,
 class ContextService:
     CHECKPOINTER_ENABLED = True
 
-    def __init__(self, user_id: int | None = None, thread_id: str | None = None):
+    def __init__(
+        self,
+        user_id: int | None = None,
+        thread_id: str | None = None,
+        context_window: int | None = None,
+    ):
         self.user_id = user_id
         self._thread_id = thread_id
+        self._context_window = context_window
         self._context_manager: ContextManager | None = None
         self._store = None
 
@@ -64,10 +70,25 @@ class ContextService:
                 user_id=self.user_id,
                 store=self._store,
                 thread_id=self._thread_id,
+                context_window=self._context_window,
             )
             logger.info(f"ContextService: ContextManager 已初始化 (user={self.user_id}, thread={self._thread_id})")
         except Exception as e:
             logger.warning(f"ContextService: ContextManager 初始化失败: {e}")
+
+    def apply_context_window(self, window: int | None) -> None:
+        """执行期设置会话窗口（start 信令解析后的 effective 值）。"""
+        if not window:
+            return
+        self._context_window = window
+        if self._context_manager is not None:
+            cm = self._context_manager
+            cm._session_context_window = window
+            # 压缩引擎在 ContextManager 构造时已建好，这里同步更新其窗口；
+            # trigger_threshold 是 max_context_tokens 的派生属性，会自动跟着变。
+            engine = getattr(cm, "_compression_engine", None)
+            if engine is not None and hasattr(engine, "config"):
+                engine.config.max_context_tokens = window
 
     def apply_context_engineering(
         self,

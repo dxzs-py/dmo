@@ -23,6 +23,8 @@ export function createModelState({ getProviders }) {
   const specialParams = ref({})
   const temperature = ref(0.7)
   const maxTokens = ref(10240)
+  // 会话级上下文窗口（tokens）。后端会按 admin 天花板 clamp，这里只是请求档位。
+  const contextWindow = ref(null)
   const isTesting = ref(false)
   const testResult = ref(null)
 
@@ -82,6 +84,10 @@ export function createModelState({ getProviders }) {
     maxTokens.value = val
   }
 
+  const setContextWindow = (val) => {
+    contextWindow.value = val
+  }
+
   const testConnection = async () => {
     if (!currentProviderId.value) return
     isTesting.value = true
@@ -115,6 +121,7 @@ export function createModelState({ getProviders }) {
       modelName: currentModelName.value,
       temperature: temperature.value,
       maxTokens: maxTokens.value,
+      ...(contextWindow.value ? { contextWindow: contextWindow.value } : {}),
       specialParams: Object.keys(specialParams.value).length > 0 ? specialParams.value : null,
     }
     return config
@@ -126,6 +133,7 @@ export function createModelState({ getProviders }) {
     specialParams,
     temperature,
     maxTokens,
+    contextWindow,
     isTesting,
     testResult,
     currentProvider,
@@ -136,6 +144,7 @@ export function createModelState({ getProviders }) {
     setSpecialParam,
     setTemperature,
     setMaxTokens,
+    setContextWindow,
     testConnection,
     getModelConfig,
   }

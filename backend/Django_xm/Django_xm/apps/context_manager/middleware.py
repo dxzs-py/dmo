@@ -59,16 +59,20 @@ class ContextManagerMiddleware(AgentMiddleware):
         model_name: str | None = None,
         trigger_tokens: int | None = None,
         thread_id: str | None = None,
+        model_limit: int | None = None,
     ):
         super().__init__()
         self._model_name = model_name or ""
-        model_limit = TokenEstimator.get_model_limit(self._model_name)
+        # model_limit 由会话级窗口显式传入（SessionManager 已按 admin 天花板
+        # clamp）；未传时退回按模型名查表，兼容 research 等其它路径。
+        resolved_limit = model_limit or TokenEstimator.get_model_limit(self._model_name)
+        self._resolved_context_limit = resolved_limit
 
         # 压缩触发阈值对齐自研体系 Level 2（摘要）语义：模型上限 × level_2 比例
         if trigger_tokens is not None:
             self._trigger_tokens = trigger_tokens
         else:
-            self._trigger_tokens = int(model_limit * context_settings.compression_level_2_threshold)
+            self._trigger_tokens = int(resolved_limit * context_settings.compression_level_2_threshold)
 
         self._termination_judge = ContextTerminationJudge(
             model_name=self._model_name,
@@ -81,7 +85,7 @@ class ContextManagerMiddleware(AgentMiddleware):
         # 捕获估算，全量 token 预算口径的组成部分；after_model 的 state.messages
         # 不含 system prompt，须单独计入）
         self._system_prompt_tokens = 0
-        self._summarizer = self._build_summarizer(model_limit)
+        self._summarizer = self._build_summarizer(resolved_limit)
         logger.info(
             f"ContextManagerMiddleware 初始化: model={model_name}, "
             f"trigger={self._trigger_tokens} tokens, "
@@ -294,7 +298,7 @@ class ContextManagerMiddleware(AgentMiddleware):
     def _log_token_usage(self, messages: Sequence[BaseMessage]) -> None:
         """每轮模型调用前输出 Token 用量，便于排查压缩是否触发"""
         total_tokens = self._estimate_messages_tokens(messages)
-        max_tokens = TokenEstimator.get_model_limit(self._model_name)
+        max_tokens = getattr(self, "_resolved_context_limit", None) or TokenEstimator.get_model_limit(self._model_name)
         ratio = total_tokens / max_tokens if max_tokens > 0 else 0.0
         logger.debug(
             f"[ContextMgr] before_model: tokens={total_tokens}/{max_tokens} "

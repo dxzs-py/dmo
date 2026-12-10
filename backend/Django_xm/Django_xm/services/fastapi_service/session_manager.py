@@ -169,6 +169,30 @@ class SessionManager:
             logger.info(f"[SessionManager] 任务已取消，拒绝启动: thread_id={thread_id}")
             return
 
+        # 会话上下文窗口：start 信令唯一入口解析一次，clamp 到 admin 天花板。
+        # 全链路（压缩/预算/middleware/usage）只读解析后的 effective 值，
+        # 避免各处各自按 model_name 重算导致口径不一致。
+        if payload.get("session_type") == SESSION_TYPE_CHAT:
+            try:
+                from Django_xm.common.token_estimator import TokenEstimator
+
+                model_name = payload.get("model_name") or ""
+                ceiling = TokenEstimator.get_model_ceiling(model_name)
+                requested = payload.get("context_window")
+                effective = (
+                    min(max(int(requested), 32768), ceiling)
+                    if requested not in (None, "")
+                    else ceiling
+                )
+                payload["effective_context_window"] = effective
+                logger.info(
+                    f"[SessionManager] 上下文窗口: requested={requested}, "
+                    f"ceiling={ceiling}, effective={effective}"
+                )
+            except Exception as e:
+                logger.warning(f"[SessionManager] 上下文窗口解析失败，回退天花板: {e}")
+                payload["effective_context_window"] = 128000
+
         executor = SessionExecutor(
             self,
             thread_id=thread_id,

@@ -181,6 +181,7 @@ def ensure_context_middleware(middleware_stack: list, config) -> bool:
             ContextManagerMiddleware(
                 model_name=config.model_name,
                 thread_id=config.session_id,
+                model_limit=config.context_window,
             )
         )
         logger.info("已注入 ContextManagerMiddleware 到 agent 中间件栈（收敛点保底）")

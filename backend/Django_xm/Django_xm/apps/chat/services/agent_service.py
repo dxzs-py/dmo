@@ -110,6 +110,7 @@ class AgentService:
             model_name=data.get("model_name"),
             temperature=data.get("temperature"),
             max_tokens=data.get("max_tokens"),
+            context_window=data.get("effective_context_window"),
             special_params=data.get("special_params"),
             tools=tools,
             tool_config=tool_config,

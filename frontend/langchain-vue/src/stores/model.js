@@ -19,6 +19,7 @@ export const useModelStore = defineStore('model', () => {
     specialParams,
     temperature,
     maxTokens,
+    contextWindow,
     isTesting,
     testResult,
     currentProvider,
@@ -29,6 +30,7 @@ export const useModelStore = defineStore('model', () => {
     setSpecialParam,
     setTemperature,
     setMaxTokens,
+    setContextWindow,
     testConnection,
     getModelConfig,
   } = modelState
@@ -117,6 +119,7 @@ export const useModelStore = defineStore('model', () => {
     specialParams,
     temperature,
     maxTokens,
+    contextWindow,
     isTesting,
     testResult,
     currentProvider,
@@ -128,6 +131,7 @@ export const useModelStore = defineStore('model', () => {
     setSpecialParam,
     setTemperature,
     setMaxTokens,
+    setContextWindow,
     testConnection,
     getModelConfig,
   }

@@ -327,3 +327,48 @@ class TokenEstimator:
             cls._custom_limits = {}
         cls._custom_limits_loaded_at = now
         return cls._custom_limits
+
+    # ---- 会话级窗口：admin 天花板（会话值由调用方 clamp）----
+
+    HARD_CONTEXT_CEILING: ClassVar[int] = 2_097_152  # 2M，防止 admin 配错超大值烧钱
+
+    @classmethod
+    def get_model_ceiling(cls, model_name: str, default: int = 128000) -> int:
+        """模型上下文窗口的**管理员天花板**（可抬高可压低）。
+
+        与 get_model_limit 的区别：
+        - get_model_limit：模型原生窗口（内置表），用于兼容与兜底
+        - get_model_ceiling：admin 配置优先（SystemConfig.model_context_limits），
+          允许抬高到模型原生窗口之上（如给 DeepSeek 配 1M），也允许压低控成本
+
+        会话级窗口值必须 clamp 到 [下限, ceiling]，不得越过此天花板。
+        admin 未配置时退回内置窗口 / default，再统一夹到硬上限 2M。
+        """
+        if not model_name:
+            return min(int(default), cls.HARD_CONTEXT_CEILING)
+
+        custom = cls._get_custom_limits()
+        chosen: int | None = None
+        if custom:
+            # 精确命中优先，其次前缀/子串（与 get_model_limit 同语义）
+            if model_name in custom:
+                chosen = int(custom[model_name])
+            else:
+                for key, limit in custom.items():
+                    if key and key in model_name:
+                        chosen = int(limit)
+                        break
+        if chosen is None:
+            for key, limit in cls._MODEL_LIMITS.items():
+                if key in model_name:
+                    chosen = int(limit)
+                    break
+        if chosen is None:
+            logger.warning(
+                "未知模型 '%s' 不在上下文窗口表中，天花板回退 %d tokens；"
+                "可在 Django admin 的 SystemConfig.model_context_limits 配置",
+                model_name,
+                default,
+            )
+            chosen = int(default)
+        return min(max(chosen, 1), cls.HARD_CONTEXT_CEILING)
