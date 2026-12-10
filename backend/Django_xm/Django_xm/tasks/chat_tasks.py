@@ -331,6 +331,10 @@ def save_cross_session_memory(self, user_id: int, session_id: str, user_message:
     """
     tracker = TrackedTask(self)
     tracker.set_task_type("chat_cleanup")
+    try:
+        tracker.set_created_by(user_id)
+    except Exception:
+        logger.debug("记忆任务设置 created_by 失败（不影响主流程）", exc_info=True)
 
     try:
         tracker.mark_started()

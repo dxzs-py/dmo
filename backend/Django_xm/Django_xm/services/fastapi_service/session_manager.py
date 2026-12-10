@@ -218,7 +218,10 @@ class SessionManager:
                 from Django_xm.apps.ai_engine.models import SystemConfig
 
                 model_name = payload.get("model_name") or ""
-                out_min, out_max, ctx_min, ctx_max = self._get_model_bounds(model_name)
+                # P0-1/P0-3：本方法运行在 async 上下文，同步 ORM / SystemConfig
+                # 会抛 SynchronousOnlyOperation 被 except 吞成硬编码边界。
+                # 必须经 sync_to_async 在线程池执行。
+                out_min, out_max, ctx_min, ctx_max = await sync_to_async(self._get_model_bounds)(model_name)
 
                 # 上下文窗口
                 requested_ctx = payload.get("context_window")
@@ -230,9 +233,8 @@ class SessionManager:
                 payload["effective_context_window"] = effective_ctx
 
                 # 输出上限：未传时用设置页的全局默认；再 clamp 到 [out_min, out_max]
-                global_default = int(
-                    (SystemConfig.get_value("default_max_output_tokens", {}) or {}).get("value") or 32768
-                )
+                cfg = await sync_to_async(SystemConfig.get_value)("default_max_output_tokens", {})
+                global_default = int((cfg or {}).get("value") or 32768)
                 req_out = payload.get("max_tokens")
                 raw_out = int(req_out) if req_out not in (None, "") else global_default
                 effective_out = min(max(raw_out, out_min), out_max)

@@ -152,6 +152,8 @@ export const useChatStore = defineStore('chat', () => {
       specialParams: modelConfig.specialParams ? { ...modelConfig.specialParams } : null,
       temperature: modelConfig.temperature || null,
       maxTokens: modelConfig.maxTokens || null,
+      // 会话级上下文窗口档位：axios 请求拦截器会把 camelCase 转 snake_case
+      contextWindow: modelConfig.contextWindow || null,
       ...overrides,
     }
   }

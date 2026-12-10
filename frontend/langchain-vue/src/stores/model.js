@@ -99,7 +99,9 @@ export const useModelStore = defineStore('model', () => {
     currentModelName.value = null
     specialParams.value = {}
     temperature.value = 0.7
-    maxTokens.value = 10240
+    // 与后端/设置页默认值统一（不再用 10240），登出时清除会话级窗口
+    maxTokens.value = 32768
+    contextWindow.value = null
     testResult.value = null
   }
 

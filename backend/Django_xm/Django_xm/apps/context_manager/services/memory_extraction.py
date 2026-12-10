@@ -175,15 +175,14 @@ def extract_turn_facts(
         # 用纯文本 JSON 而非 with_structured_output：后者在部分 provider 上返回空，
         # 会触发 fallback 落到本地 Ollama（分钟级）。手工解析对模型能力要求最低。
         model = provider()
-        # max_tokens 来自设置页（SystemConfig.helper_model.max_tokens），
-        # get_helper_model() 已读取并绑定到模型。存量配置没有该字段时会落到
-        # settings 默认 1024，reasoning 模型下会截断结构化输出——只在预算
-        # 明确偏低时兜底抬高，用户设置 >=4096 时原样尊重。
+        # max_tokens 完全由设置页决定（get_helper_model 读 SystemConfig.helper_model.max_tokens）。
+        # 不再强制 4096 硬地板——用户显式设 2048 就该用 2048，否则设置页显示与实际不符。
+        # 仅当配置缺失（None）时才兜底，避免完全无预算可用。
         configured = getattr(model, "max_tokens", None)
-        if configured is None or (isinstance(configured, int) and configured < 4096):
+        if configured is None:
             try:
                 model = model.bind(max_tokens=4096)
-                logger.debug(f"抽取模型输出预算 {configured} 偏低，兜底 4096（请在设置页调大）")
+                logger.debug("抽取模型未配置 max_tokens，兜底 4096")
             except Exception as e:
                 logger.debug(f"抽取模型不支持 bind(max_tokens)，沿用默认值: {e}")
 

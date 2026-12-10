@@ -234,6 +234,7 @@ class ContextManager:
 
         parts = []
 
+        facts_ctx = ""
         if context_settings.memory_fact_enabled:
             try:
                 from Django_xm.apps.context_manager.services.fact_store import recall_facts
@@ -243,7 +244,14 @@ class ContextManager:
                     parts.append(facts_ctx)
             except Exception as e:
                 logger.debug(f"长期事实召回失败: {e}")
-        elif self._knowledge_graph and self.user_id and self.config.knowledge_graph_enabled:
+        # 事实通道为空（Store 无数据 / 召回分数不足 / 抽取失败）时仍走规则图谱回退，
+        # 不能用 elif 屏蔽——否则开关开着但注入为空，功能看起来「没生效」。
+        if (
+            not facts_ctx
+            and self._knowledge_graph
+            and self.user_id
+            and self.config.knowledge_graph_enabled
+        ):
             try:
                 kg_context = self._knowledge_graph.get_context_for_query(
                     self.user_id,
