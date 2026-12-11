@@ -66,7 +66,7 @@ async def run_chat_session(executor, params: dict) -> None:
     """chat agent 单协程执行（挂起 + resume 重入），由 SessionExecutor 调用。
 
     Args:
-        executor: SessionExecutor 实例（提供 _pending_events / on_approval_signal）
+        executor: SessionExecu tor 实例（提供 _pending_events / on_approval_signal）
         params: start 信令 payload（thread_id=session_id，含 message/mode/模型工具配置等）
     """
     from Django_xm.apps.chat.services.chat_service import ChatService

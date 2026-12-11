@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from Django_xm.apps.core.logging_utils import get_logger
-from Django_xm.common.messages import content_to_str
+from Django_xm.common.messages import build_message_units, content_to_str, find_tool_call_groups
 
 logger = get_logger(__name__)
 
@@ -127,10 +127,17 @@ class ContextPruner:
         if not messages:
             return [], 0
 
+        # 工具调用链整组豁免：短工具结果（如"好"）被删会让 assistant 的
+        # tool_calls 失去配对，下游 middleware 剥离声明后结果彻底丢失。
+        paired_indices = {i for group in find_tool_call_groups(messages) for i in group.indices}
+
         filtered: list[dict[str, Any]] = []
         removed_count = 0
 
-        for msg in messages:
+        for i, msg in enumerate(messages):
+            if i in paired_indices:
+                filtered.append(msg)
+                continue
             if self._is_trivial(msg):
                 removed_count += 1
                 continue
@@ -179,26 +186,39 @@ class ContextPruner:
         if not messages or keep_count >= len(messages):
             return messages, 0
 
-        protected_flags = [_is_protected(msg) for msg in messages]
-        unpinned_indices = [i for i, protected in enumerate(protected_flags) if not protected]
+        # 工具调用链原子化：整组同去同留，避免 relevance 打分把 AI 声明留下、
+        # ToolMessage 删掉（或反之）造成配对断裂。
+        units = build_message_units(messages, find_tool_call_groups(messages))
+        protected_units = [unit for unit in units if any(_is_protected(messages[i]) for i in unit)]
+        protected_count = sum(len(unit) for unit in protected_units)
+        protected_indices = {i for unit in protected_units for i in unit}
 
-        # 受保护消息始终保留，只需从 unpinned 中筛选
-        available_slots = max(0, keep_count - (len(messages) - len(unpinned_indices)))
+        unpinned_units = [unit for unit in units if unit[0] not in protected_indices]
+        unpinned_indices = [i for unit in unpinned_units for i in unit]
+
+        available_slots = max(0, keep_count - protected_count)
         if available_slots >= len(unpinned_indices):
             return messages, 0
 
-        # 批量计算相关性分数（A10：query embedding 1 次 + embed_documents 批量 1 次，
-        # 原实现逐条 embed_query 共 2N 次远程调用）
-        contents = [_extract_text(messages[i]) for i in unpinned_indices]
+        # 每个原子单元用其消息文本的拼接打分（工具声明+结果同命运）
+        contents = [
+            " ".join(_extract_text(messages[i]) for i in unit)
+            for unit in unpinned_units
+        ]
         scores = self._compute_relevance_scores(contents, query)
 
-        # 按相似度降序取 top-k；分数只决定去留
-        ranked = sorted(zip(unpinned_indices, scores, strict=True), key=lambda pair: pair[1], reverse=True)
-        kept_indices = {index for index, _ in ranked[:available_slots]}
-        removed_count = len(unpinned_indices) - available_slots
+        ranked = sorted(zip(unpinned_units, scores, strict=True), key=lambda pair: pair[1], reverse=True)
+        kept_units: list[tuple[int, ...]] = []
+        used = 0
+        for unit, _ in ranked:
+            if used + len(unit) > available_slots:
+                continue
+            kept_units.append(unit)
+            used += len(unit)
+        kept_indices = protected_indices | {i for unit in kept_units for i in unit}
 
-        # 按原消息顺序输出：受保护消息与被保留消息均在原位
-        result = [msg for i, msg in enumerate(messages) if protected_flags[i] or i in kept_indices]
+        result = [msg for i, msg in enumerate(messages) if i in kept_indices]
+        removed_count = len(messages) - len(result)
 
         if removed_count > 0:
             logger.info(f"语义相关性筛选: 保留 {len(result)} 条消息, 移除 {removed_count} 条低相关消息")

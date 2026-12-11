@@ -29,6 +29,7 @@ from Django_xm.apps.context_manager.config import context_settings
 from Django_xm.apps.context_manager.services.compression import TokenEstimator
 from Django_xm.apps.context_manager.services.context_pruner import _is_protected
 from Django_xm.apps.core.logging_utils import get_logger
+from Django_xm.common.messages import build_message_units, find_tool_call_groups
 
 logger = get_logger(__name__)
 
@@ -191,20 +192,25 @@ def trim_messages_to_budget(
     keep_recent = max(0, keep_recent)
     recent_start = max(0, len(messages) - keep_recent)
     per_message_tokens = [TokenEstimator.estimate_dict_messages([msg], model_name) for msg in messages]
-    keep_flags = [
-        _is_protected(msg) or i >= recent_start for i, msg in enumerate(messages)
+
+    # 工具调用链整组不可拆：任一条落在近因窗口或受保护，整组保留。
+    units = build_message_units(messages, find_tool_call_groups(messages))
+    keep_units = [
+        any(_is_protected(messages[i]) or i >= recent_start for i in unit)
+        for unit in units
     ]
+    unit_tokens = [sum(per_message_tokens[i] for i in unit) for unit in units]
 
     total_tokens = result.original_tokens
     removed = 0
-    for i in range(len(messages)):  # 最旧优先
+    for k in range(len(units)):  # 最旧优先，整组裁剪
         if total_tokens <= budget_tokens:
             break
-        if keep_flags[i]:
+        if keep_units[k]:
             continue
-        total_tokens -= per_message_tokens[i]
-        keep_flags[i] = False
-        removed += 1
+        total_tokens -= unit_tokens[k]
+        keep_units[k] = False
+        removed += len(units[k])
 
     if removed == 0:
         return messages, result
@@ -216,7 +222,8 @@ def trim_messages_to_budget(
         f"Token 预算最终裁剪: 移除 {removed} 条最旧消息, "
         f"{result.original_tokens} -> {total_tokens} tokens (budget={budget_tokens})"
     )
-    trimmed_messages = [msg for i, msg in enumerate(messages) if keep_flags[i]]
+    kept_indices = {i for unit, keep in zip(units, keep_units, strict=True) if keep for i in unit}
+    trimmed_messages = [msg for i, msg in enumerate(messages) if i in kept_indices]
     return trimmed_messages, result
 
 

@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from Django_xm.apps.ai_engine.services import llm_fallback as llm_fallback_module
 from Django_xm.apps.ai_engine.services.cost_tracker import create_token_detail_tracker
@@ -261,6 +261,59 @@ class ConvertChatHistoryToolRoleTests(SimpleTestCase):
         self.assertIsInstance(messages[0], HumanMessage)
         self.assertIn("[工具结果]", messages[0].content)
         self.assertIn("结果文本", messages[0].content)
+
+
+class ConvertChatHistoryPairingTests(SimpleTestCase):
+    """工具调用链配对完整时恢复 ToolMessage，缺口时降级文本并告警。"""
+
+    def test_complete_pairing_restores_tool_message(self):
+        history = [
+            {"role": "user", "content": "查天气"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "call-1", "name": "web_search", "args": {"q": "北京"}}],
+            },
+            {"role": "tool", "name": "web_search", "tool_call_id": "call-1", "content": "北京晴，25 度"},
+            {"role": "assistant", "content": "北京晴。"},
+        ]
+        messages = convert_chat_history(history)
+
+        self.assertEqual(len(messages), 4)
+        self.assertIsInstance(messages[1], AIMessage)
+        self.assertEqual(messages[1].tool_calls[0]["id"], "call-1")
+        self.assertIsInstance(messages[2], ToolMessage)
+        self.assertEqual(messages[2].tool_call_id, "call-1")
+        self.assertEqual(messages[2].content, "北京晴，25 度")
+
+    def test_assistant_declaration_missing_result_is_stripped_with_warning(self):
+        history = [
+            {
+                "role": "assistant",
+                "content": "我来查询。",
+                "tool_calls": [{"id": "call-1", "name": "web_search", "args": {}}],
+            },
+        ]
+        with self.assertLogs("Django_xm.apps.chat.utils", level="WARNING") as logs:
+            messages = convert_chat_history(history)
+
+        self.assertEqual(len(messages), 1)
+        self.assertIsInstance(messages[0], AIMessage)
+        self.assertFalse(messages[0].tool_calls)
+        self.assertTrue(any("未配对完整" in line for line in logs.output))
+
+    def test_orphan_tool_result_degraded_with_warning(self):
+        history = [
+            {"role": "assistant", "content": "我来查询。"},
+            {"role": "tool", "name": "web_search", "tool_call_id": "call-1", "content": "结果文本"},
+        ]
+        with self.assertLogs("Django_xm.apps.chat.utils", level="WARNING") as logs:
+            messages = convert_chat_history(history)
+
+        self.assertEqual(len(messages), 2)
+        self.assertIsInstance(messages[1], HumanMessage)
+        self.assertIn("[工具 web_search 结果]", messages[1].content)
+        self.assertTrue(any("降级为文本" in line for line in logs.output))
 
 
 if __name__ == "__main__":

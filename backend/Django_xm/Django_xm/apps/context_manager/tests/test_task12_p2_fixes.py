@@ -149,6 +149,58 @@ class TrimMessagesToBudgetTests(unittest.TestCase):
         self.assertFalse(result.trimmed)
 
 
+class ToolCallGroupAtomicityTests(unittest.TestCase):
+    """工具调用链在筛选/裁剪/短消息过滤中整组同去同留。"""
+
+    @staticmethod
+    def _chain():
+        return [
+            {"role": "user", "content": "查天气"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "name": "web_search", "args": {}}]},
+            {"role": "tool", "tool_call_id": "call-1", "name": "web_search", "content": "北京晴"},
+            {"role": "assistant", "content": "北京晴"},
+        ]
+
+    def test_relevance_keeps_whole_chain(self):
+        with mock.patch.object(ContextPruner, "_compute_relevance_scores", return_value=[0.1, 0.1, 0.1]):
+            result, removed = ContextPruner().prune_by_relevance(self._chain(), "完全无关", keep_count=2)
+
+        self.assertEqual(removed, 2)
+        self.assertNotIn("call-1", [m.get("tool_call_id") for m in result])
+        self.assertFalse(any(m.get("tool_calls") for m in result))
+
+    def test_relevance_keeps_chain_when_one_member_matched(self):
+        messages = self._chain()
+        with mock.patch.object(ContextPruner, "_compute_relevance_scores", return_value=[0.0, 0.9, 0.0]):
+            result, _removed = ContextPruner().prune_by_relevance(messages, "北京天气", keep_count=3)
+
+        self.assertIn(messages[1], result)
+        self.assertIn(messages[2], result)
+
+    def test_trim_keeps_whole_chain_when_member_in_recent_window(self):
+        messages = [{"role": "user", "content": "填充" * 100} for _ in range(10)] + [
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1", "name": "t", "args": {}}]},
+            {"role": "tool", "tool_call_id": "call-1", "content": "结果"},
+        ]
+        budget = TokenEstimator.estimate_dict_messages(messages) // 3
+
+        trimmed, result = trim_messages_to_budget(messages, budget_tokens=budget, keep_recent=1)
+
+        self.assertTrue(result.trimmed)
+        # 近因窗口只覆盖最后一条(tool)，但整组必须跟着保留，不能只留 tool 一半
+        self.assertIn(messages[-2], trimmed)
+        self.assertIn(messages[-1], trimmed)
+
+    def test_filter_trivial_exempts_short_tool_result_in_complete_chain(self):
+        messages = self._chain()
+        messages[2]["content"] = "好"
+
+        filtered, removed = ContextPruner().filter_trivial(messages)
+
+        self.assertEqual(removed, 0)
+        self.assertIn(messages[2], filtered)
+
+
 class TokenEstimatorModelLimitsTests(unittest.TestCase):
     """A12：模型窗口表扩充与未知模型告警。"""
 

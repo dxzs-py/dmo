@@ -4,11 +4,14 @@
 """
 
 import json
+import logging
 import re
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from Django_xm.common.messages import content_to_str
+from Django_xm.common.messages import content_to_str, find_tool_call_groups
+
+logger = logging.getLogger(__name__)
 
 
 def _needs_completion(text: str) -> bool:
@@ -96,8 +99,17 @@ def convert_chat_history(messages: list[dict]) -> list:
     if not messages:
         return []
 
+    # 先全量识别配对完整的工具调用链：只有同一条 assistant 声明的 tool_calls
+    # 与紧随其后、id 全部对齐的 tool 结果才算完整组。组的判定必须在循环前做完，
+    # 否则逐条转换时看不到"前面的 assistant 声明了哪些 id"。
+    groups = find_tool_call_groups(messages)
+    complete_assistant_indices = {group.indices[0] for group in groups}
+    complete_tool_indices = {
+        index for group in groups for index in group.indices[1:]
+    }
+
     langchain_messages = []
-    for msg in messages:
+    for index, msg in enumerate(messages):
         role = msg.get("role", "")
         content = msg.get("content", "")
         attachment_ids = msg.get("attachment_ids") or []
@@ -112,17 +124,35 @@ def convert_chat_history(messages: list[dict]) -> list:
             reasoning_content = msg.get("reasoning_content")
             if reasoning_content and isinstance(reasoning_content, str) and reasoning_content.strip():
                 ai_kwargs["additional_kwargs"] = {"reasoning_content": reasoning_content}
+            # 完整组恢复 tool_calls，让 tool 结果重新成为合法配对；组不完整的
+            # assistant 一律丢弃 tool_calls，避免孤立声明被 middleware 剥离后
+            # 留下语义空缺（400 的另一种触发方式）。
+            if index in complete_assistant_indices and msg.get("tool_calls"):
+                ai_kwargs["tool_calls"] = msg["tool_calls"]
+            elif msg.get("tool_calls"):
+                logger.warning(
+                    "convert_chat_history: 第 %d 条 assistant 的 tool_calls 未配对完整，已剥离", index
+                )
             langchain_messages.append(AIMessage(content=content, **ai_kwargs))
         elif role == "system":
             langchain_messages.append(SystemMessage(content=content))
         elif role == "tool":
-            # 4.8 非 checkpointer 路径工具历史不灭：ToolMessage 必须与 AIMessage
-            # tool_calls 配对，纯历史重放时配对信息不可靠（直接转 ToolMessage 会
-            # 触发 OpenAI 400）。转为带工具名前缀的可读文本消息保留工具结果。
             tool_name = str(msg.get("name") or "").strip()
             label = f"[工具 {tool_name} 结果]" if tool_name else "[工具结果]"
             tool_text = content_to_str(content) if isinstance(content, list) else str(content or "")
-            langchain_messages.append(HumanMessage(content=f"{label} {tool_text}".strip()))
+
+            if index in complete_tool_indices and msg.get("tool_call_id"):
+                # 配对完整：恢复原生 ToolMessage（tool_call_id 来自历史，name 为可读名）
+                langchain_messages.append(
+                    ToolMessage(content=tool_text, tool_call_id=str(msg["tool_call_id"]), name=tool_name or None)
+                )
+            else:
+                # 配对不完整/缺 id：降级为带标签的可读文本，不触发 OpenAI 400；
+                # 显式告警，避免静默丢失工具语义。
+                logger.warning(
+                    "convert_chat_history: 第 %d 条 tool 消息缺少有效 tool_call_id 或未配对，降级为文本", index
+                )
+                langchain_messages.append(HumanMessage(content=f"{label} {tool_text}".strip()))
 
     return langchain_messages
 
