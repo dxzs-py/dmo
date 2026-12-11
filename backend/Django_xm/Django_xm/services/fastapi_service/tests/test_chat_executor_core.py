@@ -8,8 +8,8 @@
 修复后行为：
 - 异常分支经 build_user_facing_error 分类（error_code + 用户可行动中文文案），
   广播 data.success=False + error（文案）+ error_code；
-- 落库失败（persist_chat_tool_calls/_mark_not_streaming 抛异常）不再被吞成
-  假成功：广播 data.success=False + PERSIST_FAILED（D-1）；
+- 落库失败（persist_chat_tool_calls 返回 False / _mark_not_streaming 抛异常）
+  不再被吞成假成功：广播 data.success=False + PERSIST_FAILED（D-1）；
 - 成功路径 data 与现状完全一致：{success: True, stopped, incomplete}。
 
 运行（backend/Django_xm 目录，conda env langchain_xm）：
@@ -24,6 +24,7 @@ import django
 
 django.setup()
 
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase
@@ -49,27 +50,35 @@ def _make_executor():
     return executor
 
 
-def _run_session(exc: Exception | None, persist_exc: Exception | None = None):
-    """执行 run_chat_session：exc 非 None 时让 run_agent_session 抛出该异常，
-    persist_exc 非 None 时让 persist_chat_tool_calls 抛出该异常（D-1 落库失败）。
+def _run_session(exc: Exception | None, persist_ok: bool = True, *, use_real_persist: bool = False):
+    """执行 run_chat_session：exc 非 None 时让 run_agent_session 抛出该异常。
+
+    persist_ok=False 时让 persist_chat_tool_calls 返回 False（D-1 落库失败的真实
+    信号形态）。use_real_persist=True 时不 mock 落库函数，改 mock 其底层
+    persist_stream_result 抛异常，用于验证失败信号确实从真实实现传到广播。
 
     返回 publish_event 的 AsyncMock，供断言广播内容。所有 DB/Redis/LLM 依赖
     全 mock（SimpleTestCase 无 DB），仅验证执行器编排与广播语义。
     """
     executor = _make_executor()
-    with patch(
-        f"{_MODULE}.persist_chat_tool_calls", new_callable=AsyncMock
-    ) as mock_persist, patch(_CHAT_SERVICE) as mock_chat_service, patch(
-        _PUBLISH_EVENT, new_callable=AsyncMock
-    ) as mock_publish, patch(
-        _CHECKPOINTER, new_callable=AsyncMock
-    ), patch(
-        _CHAT_MESSAGE_OBJECTS
-    ) as mock_objects, patch(
-        _ABANDON, return_value=0
-    ):
-        if persist_exc is not None:
-            mock_persist.side_effect = persist_exc
+    with ExitStack() as stack:
+        if use_real_persist:
+            stack.enter_context(patch(
+                "Django_xm.apps.chat.services.stream_persistence.persist_stream_result",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("db down"),
+            ))
+        else:
+            mock_persist = stack.enter_context(patch(
+                f"{_MODULE}.persist_chat_tool_calls", new_callable=AsyncMock
+            ))
+            mock_persist.return_value = persist_ok
+        mock_chat_service = stack.enter_context(patch(_CHAT_SERVICE))
+        mock_publish = stack.enter_context(patch(_PUBLISH_EVENT, new_callable=AsyncMock))
+        stack.enter_context(patch(_CHECKPOINTER, new_callable=AsyncMock))
+        mock_objects = stack.enter_context(patch(_CHAT_MESSAGE_OBJECTS))
+        stack.enter_context(patch(_ABANDON, return_value=0))
+
         mock_objects.filter.return_value.first.return_value = None
         if exc is not None:
             mock_chat_service.return_value.run_agent_session = AsyncMock(side_effect=exc)
@@ -146,14 +155,14 @@ class TestRunChatSessionSuccessBroadcast(SimpleTestCase):
 class TestPersistFailureBroadcast(SimpleTestCase):
     """落库失败不再假成功（D-1）：广播 success=False + PERSIST_FAILED。
 
-    修复前缺口：落库（persist_chat_tool_calls/_mark_not_streaming）异常仅记
-    warning 日志即被吞，:277-302 无条件继续广播 success=True → 用户侧"执行
-    成功"但内容未持久化，刷新即丢。
+    修复前缺口：persist_chat_tool_calls 内部吞掉落库异常、只记 warning 不返回
+    失败信号，收尾无条件广播 success=True → 用户侧"执行成功"但内容未持久化，
+    刷新即丢。修复后该函数返回 bool，收尾据此广播失败终态。
     """
 
     def test_persist_failure_broadcasts_success_false_with_persist_code(self):
         """执行成功但落库失败 → success=False + error 文案 + PERSIST_FAILED。"""
-        mock_publish = _run_session(None, persist_exc=RuntimeError("db connection lost"))
+        mock_publish = _run_session(None, persist_ok=False)
         data = _find_completed_payload(mock_publish)["data"]
         self.assertIs(data["success"], False)
         self.assertEqual(data["error_code"], "PERSIST_FAILED")
@@ -161,16 +170,15 @@ class TestPersistFailureBroadcast(SimpleTestCase):
 
     def test_persist_failure_does_not_leak_raw_exception(self):
         """落库失败终态 error 字段不透出裸异常原文（str(exc) 不直达用户）。"""
-        raw_detail = "psycopg2.OperationalError: server closed the connection unexpectedly"
-        mock_publish = _run_session(None, persist_exc=RuntimeError(raw_detail))
+        mock_publish = _run_session(None, persist_ok=False)
         data = _find_completed_payload(mock_publish)["data"]
-        self.assertNotIn(raw_detail, str(data.get("error", "")))
+        self.assertNotIn("db down", str(data.get("error", "")))
 
     def test_execution_failure_takes_priority_over_persist_failure(self):
         """执行失败 + 落库同时失败 → error_info 优先（执行失败为主因）。"""
         mock_publish = _run_session(
             TimeoutError("request timed out after 120s"),
-            persist_exc=RuntimeError("db down"),
+            persist_ok=False,
         )
         data = _find_completed_payload(mock_publish)["data"]
         self.assertIs(data["success"], False)
@@ -180,9 +188,22 @@ class TestPersistFailureBroadcast(SimpleTestCase):
         """用户停止 + 落库失败 → stopped=True 但 success=False（内容未持久化为真）。"""
         import asyncio
 
-        mock_publish = _run_session(asyncio.CancelledError(), persist_exc=RuntimeError("db down"))
+        mock_publish = _run_session(asyncio.CancelledError(), persist_ok=False)
         data = _find_completed_payload(mock_publish)["data"]
         self.assertIs(data["success"], False)
         self.assertIs(data["stopped"], True)
         self.assertEqual(data["error_code"], "PERSIST_FAILED")
+
+    def test_real_persist_chat_tool_calls_failure_propagates_to_broadcast(self):
+        """真实落库函数吞异常后返回 False → 失败信号传到广播（回归防护）。
+
+        这条用例不 mock persist_chat_tool_calls，而是 mock 它底层的
+        persist_stream_result 抛异常。旧实现（吞异常、无返回值）下此用例会失败，
+        防止再次出现"测试绿灯但生产路径假成功"的盲区。
+        """
+        mock_publish = _run_session(None, use_real_persist=True)
+        data = _find_completed_payload(mock_publish)["data"]
+        self.assertIs(data["success"], False)
+        self.assertEqual(data["error_code"], "PERSIST_FAILED")
+        self.assertNotIn("db down", str(data.get("error", "")))
 

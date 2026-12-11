@@ -767,10 +767,10 @@ async def persist_stream_result(
         logger.exception(f"[persist_stream_result] 持久化失败: session_id={session_id}, message_id={message_id}")
         return None
 
-
+# 看过
 async def persist_chat_tool_calls(
     data: dict, content_state: dict, session_id: str, message_id
-) -> None:
+) -> bool:
     """落库当前 content + 统一工具条目容器（复用唯一持久化入口 persist_stream_result）。
 
     从 services/fastapi_service/chat_executor_core.py 归位（C3第②批依赖方向
@@ -779,9 +779,15 @@ async def persist_chat_tool_calls(
     供审批中断挂起前（保证已完成工具 result 及时可见）、业务等待挂起前
     （子代理基线）与会话最终结束（finally）共用。工具条目取自统一容器
     ``data["_tool_entries"]``（主/子代理共享）。
+
+    Returns:
+        bool: 是否成功落库。异常在本函数内吞掉（只记 warning，不向上传播，
+            以免打断挂起路径），通过返回值告知调用方。收尾链据此广播
+            PERSIST_FAILED（D-1），避免"执行成功但内容未落库"的假成功。
+            无 session_id / message_id 视为无需落库，返回 True。
     """
     if not session_id or not message_id:
-        return
+        return True
     try:
         ctx = data.get("_chat_ctx")
         final_content = content_state.get("content", "")
@@ -796,11 +802,13 @@ async def persist_chat_tool_calls(
             message_id=str(message_id),
             subagent_contents=data.get("_subagent_contents") or None,
         )
+        return True
     except Exception:
         logger.warning(
             f"[persist_chat_tool_calls] 落库 content/tool_calls 失败: session={session_id}",
             exc_info=True,
         )
+        return False
 
 
 def _revert_regenerate_archive_sync(session_id: str, message_id: str) -> tuple[Any, Any | None]:

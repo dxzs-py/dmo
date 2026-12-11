@@ -255,9 +255,10 @@ async def _finalize_chat_session(
             结构一致：{success: True, stopped, incomplete}）；非 None 时广播
             success=False + error（用户可行动文案）+ error_code（分类错误码），
             与 research 链 _handle_failure 的失败语义对齐（审计 F1-1/F1-3）。
-            D-1 扩展：落库失败（persist_chat_tool_calls / _mark_not_streaming
-            抛异常）同样视为失败终态，以 PERSIST_FAILED 错误码广播
+            D-1 扩展：落库失败同样视为失败终态，以 PERSIST_FAILED 错误码广播
             success=False，前端可感知"执行完成但内容未持久化"，不再假成功。
+            失败来源两处：persist_chat_tool_calls 返回 False（其内部吞异常、
+            以返回值传信号，避免打断挂起路径）；_mark_not_streaming 抛异常。
     """
     if not session_id or not message_id:
         return
@@ -265,7 +266,14 @@ async def _finalize_chat_session(
     try:
         from Django_xm.apps.chat.models import ChatMessage
 
-        await persist_chat_tool_calls(data, content_state, session_id, message_id)
+        # D-1：落库函数内部吞异常，通过返回值传递失败信号（不向上传播，避免打断
+        # 挂起路径）。返回 False 即视为落库失败，广播 success=False + PERSIST_FAILED。
+        persisted = await persist_chat_tool_calls(data, content_state, session_id, message_id)
+        if not persisted:
+            persist_error = {
+                "code": "PERSIST_FAILED",
+                "message": "回复已生成，但内容保存失败，刷新页面后本次回复可能丢失",
+            }
 
         @sync_to_async
         def _mark_not_streaming():
