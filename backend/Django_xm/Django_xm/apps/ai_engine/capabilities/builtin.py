@@ -27,6 +27,9 @@ class ContextManagementCapability(AgentCapability):
                 model_name=kwargs.get("model_name"),
                 trigger_tokens=kwargs.get("trigger_tokens"),
                 thread_id=kwargs.get("thread_id"),
+                # 会话级窗口（SessionManager 已 clamp）：能力链构造时就带上，
+                # 否则收敛点保底因栈中已有同类实例被幂等跳过，显式值永远不生效。
+                model_limit=kwargs.get("context_window"),
             )
             return [middleware]
         except Exception:

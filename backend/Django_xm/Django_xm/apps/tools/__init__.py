@@ -347,51 +347,28 @@ async def get_tools_for_request_async(
     if selected_tools:
         selected_set = set(selected_tools)
         builtin_names = {t.name for t in get_all_tools()}
-        # skill 工具名以 skill_ 开头：包含预置 + 用户自定义 SkillConfig
-        skill_names = {f"skill_{s.name}" for s in SkillRegistryService.get_presets()}
+        # 技能是系统工具，默认全部可用，不进入 selected_tools 选择集合。
         # 自定义工具名从数据库查询（不过滤 status，否则禁用状态的工具名会被误判为 MCP）
-        custom_names = set()
-        user_skill_config_names = set()
+        custom_names: set[str] = set()
         if user_id:
             try:
                 from asgiref.sync import sync_to_async
 
-                from Django_xm.apps.tools.models import CustomTool, SkillConfig
+                from Django_xm.apps.tools.models import CustomTool
 
                 @sync_to_async(thread_sensitive=False)
-                def _get_custom_and_skill_names():
-                    cn = set(CustomTool.objects.filter(user_id=user_id).values_list("name", flat=True))
-                    sn = set(SkillConfig.objects.filter(user_id=user_id).values_list("name", flat=True))
-                    return cn, sn
+                def _get_custom_names():
+                    return set(CustomTool.objects.filter(user_id=user_id).values_list("name", flat=True))
 
-                custom_names, user_skill_config_names = await _get_custom_and_skill_names()
+                custom_names = await _get_custom_names()
             except Exception:
-                # 数据库查询失败时回退到空集合，不影响工具加载
                 logger.debug("查询用户自定义工具名失败，回退到空集合")
 
-        # SkillPackage 名称
-        skill_package_names = set()
-        if user_id:
-            try:
-                from asgiref.sync import sync_to_async
-
-                from Django_xm.apps.tools.models import SkillPackage
-
-                @sync_to_async(thread_sensitive=False)
-                def _get_skill_package_names():
-                    return set(SkillPackage.objects.filter(user_id=user_id).values_list("name", flat=True))
-
-                pkg_names = await _get_skill_package_names()
-                skill_package_names = {f"skill_{n}" for n in pkg_names}
-            except Exception:
-                # 数据库查询失败时回退到空集合，不影响工具加载
-                logger.debug("查询用户 SkillPackage 名失败，回退到空集合")
-
-        # 用户自定义 SkillConfig 名称也加 skill_ 前缀
-        user_skill_names = {f"skill_{n}" for n in user_skill_config_names}
-        known_names = builtin_names | skill_names | custom_names | skill_package_names | user_skill_names
+        # 旧版技能选择残留（skill_ 前缀）无装配语义，明确排除，避免误判为 MCP 工具名
+        legacy_skill_names = {n for n in selected_set if n.startswith("skill_")}
+        known_names = builtin_names | custom_names | legacy_skill_names
         mcp_selected = selected_set - known_names
-        builtin_selected = selected_set & builtin_names
+        builtin_selected = (selected_set - legacy_skill_names) & builtin_names
 
         tools = [t for t in get_all_tools() if t.name in builtin_selected]
 
@@ -475,36 +452,26 @@ async def get_tools_for_request_async(
         # CT-03：MCP 无界外部文本进上下文前统一接注入信封（B4 防线）
         tools.extend(_wrap_mcp_tools_external_content(mcp_tools))
 
-    # 仅在用户精确选择了工具时加载技能工具
-    # selected_tools=None 表示用户未在 ToolSelector 中选择具体工具，
-    # 此时只加载 builtin + web_search + MCP，不自动加载全部 skill/custom
-    if selected_tools:
-        # 通过 SkillProvider 加载选中的技能工具
-        skill_tools = await SkillProvider.get_skill_tools(
-            user_id=user_id,
-            available_tools=tools,
-            selected_tools=selected_tools,
-        )
-        if skill_tools:
-            tools.extend(skill_tools)
-            logger.info(f"技能工具已加载 ({len(skill_tools)} 个)")
+    # 技能是系统工具，默认全部可用（不依赖 selected_tools）
+    skill_tools = await SkillProvider.get_skill_tools(
+        user_id=user_id,
+        available_tools=tools,
+        selected_tools=selected_tools,
+    )
+    if skill_tools:
+        tools.extend(skill_tools)
+        logger.info(f"技能披露工具已加载 ({len(skill_tools)} 个)")
 
     return _deduplicate_tools(tools)
 
 
 from .skills import (
-    PRESET_SKILLS,
-    ActivateSkillTool,
+    InvokeSkillTool,
     ReadSkillResourceTool,
-    SkillAdapter,
-    SkillBaseTool,
     SkillLoader,
     SkillProvider,
-    SkillRegistryService,
-    SkillSpec,
-    SkillStep,
-    create_skill_base_tools,
     create_skill_disclosure_tools,
+    get_l1_items,
     wrap_skill_instructions,
     wrap_skill_resource,
 )
@@ -790,23 +757,17 @@ __all__ = [
     "DUCKDUCKGO_TOOLS",
     "FILESYSTEM_TOOLS",
     "FILE_READER_TOOLS",
-    "PRESET_SKILLS",
     "TOOL_TIER_CORE",
     "TOOL_TIER_EXTENDED",
     "TOOL_TIER_STANDARD",
     "TOOL_VERSION",
     "TRANSLATION_TOOLS",
     "WEATHER_TOOLS",
-    "ActivateSkillTool",
+    "InvokeSkillTool",
     "ReadSkillResourceTool",
     "ResearchFileSystem",
-    "SkillAdapter",
-    "SkillBaseTool",
     "SkillLoader",
     "SkillProvider",
-    "SkillRegistryService",
-    "SkillSpec",
-    "SkillStep",
     "StandardToolResult",
     "ToolError",
     "ToolErrorCode",
@@ -816,7 +777,6 @@ __all__ = [
     "attachment_search",
     "calculator",
     "clear_extension_tools",
-    "create_skill_base_tools",
     "create_skill_disclosure_tools",
     "create_tavily_search_tool",
     "create_tool_error",
@@ -842,6 +802,7 @@ __all__ = [
     "get_extension_tools",
     "get_file_reader_tools",
     "get_filesystem_tools",
+    "get_l1_items",
     "get_shell_exec_tools",
     "get_standard_tools",
     "get_time_tools",

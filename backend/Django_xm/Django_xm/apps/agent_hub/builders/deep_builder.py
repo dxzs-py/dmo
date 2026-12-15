@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 from typing import Any
 
 # 官方 CompositeBackend：_SandboxGuardCompositeBackend 以其为基类（模块级导入，
@@ -71,7 +70,7 @@ class _SandboxGuardCompositeBackend(CompositeBackend):
       delete/adelete 等其余方法沿用官方实现，能力检测正常。
 
     守卫规则：
-    /sandbox/ 是 Agent 工具区（skills、MCP 工具、第三方依赖等），
+    /sandbox/ 是 Agent 工具区（研究脚本、第三方依赖等），
     只允许预定义的工具子目录（_SANDBOX_ALLOWED_DIRS）写入，
     其他 /sandbox/ 路径一律拒绝，引导 Agent 将研究产出写入 /notes/、/plans/、/reports/。
     """
@@ -181,9 +180,11 @@ class DeepAgentBuilder:
         """编排深度研究 agent 的完整构建流程。
 
         流程：deepagents 可用性检查 → 工具解析（含 fs_* 冲突过滤）→
-        middleware 链构建（含子代理工具注入）→ backend/skills 解析 →
+        middleware 链构建（含子代理工具注入）→ backend 解析 →
         system_prompt 解析（含文档分析引导）→ create_deep_agent 参数组装 →
         agent 创建与 AgentWrapper 元数据包装（adapter 组装上移 research 侧）。
+        技能工具（invoke_skill/read_skill_resource）随 tools 统一装配，
+        不经过 deepagents 原生 skills 参数。
 
         Args:
             config: AgentConfig 实例。
@@ -199,15 +200,15 @@ class DeepAgentBuilder:
 
         model, tools = await self._resolve_deep_tools(config)
         middleware_stack, tools = self._build_deep_middleware(config, tools)
-        backend_type, work_dir, backend, skills = self._resolve_deep_runtime(config)
-        system_prompt, volatile_text = await self._resolve_deep_system_prompt(config)
+        backend_type, work_dir, backend = self._resolve_deep_runtime(config)
+        system_prompt, volatile_text = await self._resolve_deep_system_prompt(config, tools)
         # P0-1 前缀缓存裁决：易变分区（时间戳/文档上下文）装配到尾部注入通道，
         # system_prompt 只保留静态段（同一任务生命周期内逐字节稳定）。
         from Django_xm.apps.agent_hub.builders._common import attach_volatile_injection
 
         attach_volatile_injection(middleware_stack, volatile_text)
         agent_kwargs = self._build_deep_agent_kwargs(
-            config, model, tools, middleware_stack, backend, system_prompt, skills
+            config, model, tools, middleware_stack, backend, system_prompt
         )
         return self._create_deep_agent_wrapper(
             config, model, tools, middleware_stack, agent_kwargs, backend_type, work_dir
@@ -287,17 +288,18 @@ class DeepAgentBuilder:
         tools = self._inject_and_assert_subagent_tools(tools)
         return middleware_stack, tools
 
-    def _resolve_deep_runtime(self, config) -> tuple[str, str | None, Any, list[str] | None]:
-        """解析深度研究运行时环境（backend 与 skills）。
+    def _resolve_deep_runtime(self, config) -> tuple[str, str | None, Any]:
+        """解析深度研究运行时环境（backend）。
 
-        职责：编排 _ensure_work_dir / _resolve_backend / _resolve_skills，
+        职责：编排 _ensure_work_dir / _resolve_backend，
         解析 backend_type 与 work_dir，并回写 config.work_dir。
+        技能统一走工具装配（invoke_skill/read_skill_resource），不经 backend skills。
 
         Args:
             config: AgentConfig 实例。
 
         Returns:
-            (backend_type, work_dir, backend, skills) 元组。
+            (backend_type, work_dir, backend) 元组。
         """
         backend_type = getattr(config, "backend_type", "filesystem") or "filesystem"
         work_dir = getattr(config, "work_dir", None)
@@ -307,16 +309,16 @@ class DeepAgentBuilder:
         config.work_dir = work_dir
 
         backend = self._resolve_backend(config, backend_type, work_dir, sandbox_dir)
-        skills = self._resolve_skills(config, backend_type, work_dir)
-        return backend_type, work_dir, backend, skills
+        return backend_type, work_dir, backend
 
-    async def _resolve_deep_system_prompt(self, config) -> tuple[str, str]:
+    async def _resolve_deep_system_prompt(self, config, tools: list) -> tuple[str, str]:
         """解析深度研究 system_prompt（静态段）与易变注入文本（volatile 段）。
 
         职责：config.system_prompt 为 None 时构建默认 prompt（自定义时输出
         续研上下文日志）；启用文档分析（enable_doc_analysis）时追加
         doc_analysis_prompt_suffix 注入值（知识库检索引导，业务文案由
-        research 组装方提供）。
+        research 组装方提供）；末尾无条件追加技能 L1 元数据清单
+        （与 chat 同源，确保研究 agent 也能识别并调用技能）。
 
         P0-1 前缀缓存裁决：动态上下文 opt-in（deep_dynamic_context_enabled）
         开启时经 _common.build_dynamic_context_prompt 取得
@@ -374,6 +376,22 @@ class DeepAgentBuilder:
         if _enable_doc_analysis and doc_suffix and doc_suffix not in system_prompt:
             system_prompt += doc_suffix
             logger.info(f"DeepAgent system_prompt 已追加知识库文档分析引导 ({len(system_prompt)} 字符)")
+
+        # 技能 L1 清单：与 chat 同源。动态上下文分支已由 build_dynamic_context_prompt
+        # 注入过（含 "# 可用技能" 标记），此处仅在未注入时补齐。
+        if "# 可用技能" not in system_prompt:
+            from Django_xm.apps.agent_hub.builders._common import _build_skill_metadata_section
+            from Django_xm.apps.tools.skills.usage import get_invocation_counts
+
+            skill_user_id = next(
+                (getattr(t, "user_id", None) for t in (tools or []) if getattr(t, "name", "") == "invoke_skill"),
+                None,
+            )
+            skill_counts = await get_invocation_counts(skill_user_id)
+            skill_section = _build_skill_metadata_section(tools, skill_counts)
+            if skill_section:
+                system_prompt = f"{system_prompt}\n\n{skill_section}"
+                logger.info("DeepAgent system_prompt 已追加技能 L1 清单")
         return system_prompt, volatile_text
 
     def _build_fallback_static_prompt(self, config) -> str:
@@ -401,13 +419,14 @@ class DeepAgentBuilder:
         middleware_stack: list[Any],
         backend: Any,
         system_prompt: str,
-        skills: list[str] | None,
     ) -> dict[str, Any]:
         """组装 create_deep_agent 的关键字参数。
 
         职责：拼接 model/tools/system_prompt 必选参数，按存在性条件注入
-        middleware/skills/memory/permissions/backend，叠加通用参数
+        middleware/memory/permissions/backend，叠加通用参数
         （_build_common_agent_kwargs）与 interrupt_on。
+        技能统一经 tools 注入（invoke_skill/read_skill_resource），
+        不再传 deepagents 原生 skills 参数。
 
         Args:
             config: AgentConfig 实例。
@@ -416,7 +435,6 @@ class DeepAgentBuilder:
             middleware_stack: middleware 栈（非空时注入）。
             backend: 文件系统 backend（None 时不注入）。
             system_prompt: 最终 system_prompt。
-            skills: skills 目录列表（空或 None 时不注入）。
 
         Returns:
             create_deep_agent 的关键字参数字典（同时作为 adapter 的
@@ -429,8 +447,6 @@ class DeepAgentBuilder:
         }
         if middleware_stack:
             agent_kwargs["middleware"] = middleware_stack
-        if skills:
-            agent_kwargs["skills"] = skills
         if config.memory:
             agent_kwargs["memory"] = config.memory
         if config.permissions:
@@ -627,26 +643,3 @@ class DeepAgentBuilder:
         os.makedirs(sandbox_dir, exist_ok=True)
         logger.info(f"自动创建工作目录: {work_dir}, sandbox: {sandbox_dir}")
         return (work_dir, sandbox_dir)
-
-    def _resolve_skills(self, config, backend_type: str, work_dir: str | None) -> list[str] | None:
-        skills = config.skills
-        if not skills or backend_type != "filesystem" or not work_dir:
-            return skills
-
-        skills_work_dir = os.path.join(work_dir, "sandbox", "skills")
-        os.makedirs(skills_work_dir, exist_ok=True)
-        sandbox_skills: list[str] = []
-        for skill_dir in skills:
-            if not os.path.isdir(skill_dir):
-                sandbox_skills.append(skill_dir)
-                continue
-            skill_name = os.path.basename(skill_dir)
-            dest = os.path.join(skills_work_dir, skill_name)
-            if not os.path.exists(dest):
-                try:
-                    os.symlink(skill_dir, dest)
-                except OSError:
-                    shutil.copytree(skill_dir, dest)
-            sandbox_skills.append(dest)
-        logger.info(f"Skill 已链接到沙箱: {skills_work_dir}")
-        return sandbox_skills

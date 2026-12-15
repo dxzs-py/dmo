@@ -596,7 +596,10 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             "risk_ceiling": meta.get("risk_ceiling"),
         }
         if configurable:
-            for _key in ("_on_tool_event", "_on_subagent_content", "chat_session_id", "assistant_message_id"):
+            for _key in (
+                "_on_tool_event", "_on_subagent_content", "chat_session_id", "assistant_message_id",
+                "_skill_allowed_tools",  # skill fork 审批预授权（B3）
+            ):
                 if _key in configurable and configurable[_key] is not None:
                     cfg[_key] = configurable[_key]
         # 重启恢复兜底：父 configurable 来自内存 registry（_configurable_registry），
@@ -606,6 +609,8 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             cfg["chat_session_id"] = meta["chat_session_id"]
         if not cfg.get("assistant_message_id") and meta.get("assistant_message_id"):
             cfg["assistant_message_id"] = meta["assistant_message_id"]
+        if not cfg.get("_skill_allowed_tools") and meta.get("_skill_allowed_tools"):
+            cfg["_skill_allowed_tools"] = meta["_skill_allowed_tools"]  # 重启恢复兜底（B3）
         if agent_config is not None:
             cfg["tool_names"] = [
                 getattr(t, "name", "") for t in (getattr(agent_config, "tools", None) or [])

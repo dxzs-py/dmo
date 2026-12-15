@@ -176,7 +176,9 @@ class SessionManager:
                     ctx_min = ctx_max
                 return out_min, out_max, ctx_min, ctx_max
         except Exception as e:
-            logger.debug(f"读取模型上下限失败，回退系统默认: {type(e).__name__}: {e}")
+            # 不再 debug 静默：admin 配置的边界读取失败会导致用户设置失效，
+            # 必须 warning 留痕，便于排查 DB/配置异常。
+            logger.warning(f"读取模型上下限失败，回退系统默认: {type(e).__name__}: {e}")
         return (
             SessionManager.DEFAULT_OUTPUT_FLOOR,
             SessionManager.DEFAULT_OUTPUT_CEILING,
@@ -231,6 +233,20 @@ class SessionManager:
                     else ctx_max
                 )
                 payload["effective_context_window"] = effective_ctx
+
+                # 降级模型窗口预算：从设置页全局 fallback_chat_model 读降级模型名，
+                # 预先算 min(会话窗口, 降级天花板)，降级时 usage 直接切此值，无需
+                # 前端传降级模型（前端请求体本就不带该字段）。
+                fb_cfg = await sync_to_async(SystemConfig.get_value)("fallback_chat_model", {})
+                fb_model = (fb_cfg or {}).get("model_name", "") or ""
+                if fb_model:
+                    from Django_xm.common.token_estimator import TokenEstimator
+
+                    payload["fallback_context_window"] = min(
+                        effective_ctx, TokenEstimator.get_model_ceiling(fb_model)
+                    )
+                else:
+                    payload["fallback_context_window"] = effective_ctx
 
                 # 输出上限：未传时用设置页的全局默认；再 clamp 到 [out_min, out_max]
                 cfg = await sync_to_async(SystemConfig.get_value)("default_max_output_tokens", {})

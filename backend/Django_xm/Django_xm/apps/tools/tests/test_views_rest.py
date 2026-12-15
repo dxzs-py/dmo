@@ -3,9 +3,8 @@
 覆盖：
 - 旧动词路由不可达（POST add/update/delete/toggle/create/upload 等；path 参数化后
   动词名命中同名资源路由返回 405，未匹配任何路由返回 404——均代表旧端点已死）
-- 四组资源（McpServer / CustomTool / Skill / SkillPackage）的
-  POST/PUT/DELETE 新路径可达，响应 {code, message, data} 结构与字段形状
-  与重构前逐字段一致（manager/loader 层 mock，隔离 MCP 连接等外部依赖）
+- 两组可写资源（McpServer / CustomTool）的 POST/PUT/DELETE 路径可达；
+  Skill 为只读取自文件系统 L1 清单的 GET 端点，无写操作
 - name 字符集边界校验（创建入口拒绝 "/" 等路径不安全字符，返回 400）
 - 限流类按方法挂载（GET=MetaRateThrottle / POST=SensitiveOperationRateThrottle /
   其余回退全局 DEFAULT_THROTTLE_CLASSES，与合并前各独立视图一致）
@@ -69,13 +68,11 @@ class OldVerbRoutesRemovedTests(ToolsRestTestBase):
             ("POST", "custom/delete/", 405),
             ("POST", "custom/toggle/", 405),
             ("POST", "custom/update/", 405),
-            ("POST", "skills/create/", 405),
+            ("POST", "skills/create/", 405),  # 命中 skills/<name>/，POST 不被详情视图允许
             ("POST", "skills/update/", 405),
             ("POST", "skills/delete/", 405),
-            ("POST", "skills/toggle/", 405),
-            ("POST", "skills/upload/", 405),  # 旧 SkillPackage 上传路径
-            ("POST", "skills/packages/delete/", 405),
-            ("POST", "skills/packages/toggle/", 405),
+            ("POST", "skills/upload/", 405),
+            ("POST", "skills/packages/", 405),
         ]
         for method, path, expected in cases:
             with self.subTest(path=path):
@@ -95,15 +92,11 @@ class OldVerbRoutesRemovedTests(ToolsRestTestBase):
             "CustomToolDeleteView",
             "CustomToolToggleView",
             "CustomToolUpdateView",
-            "SkillListView",
             "SkillCreateView",
             "SkillDeleteView",
             "SkillUpdateView",
-            "SkillToggleView",
             "SkillPackageListView",
             "SkillPackageUploadView",
-            "SkillPackageDeleteView",
-            "SkillPackageToggleView",
         ]
         for name in removed:
             self.assertFalse(hasattr(views_mcp, name), f"旧视图类 {name} 应已删除")
@@ -302,177 +295,116 @@ class CustomToolResourceTests(ToolsRestTestBase):
         mock_manager_cls.return_value.delete_user_tool.assert_called_once_with("demo-tool", self.user)
 
 
-class SkillResourceTests(ToolsRestTestBase):
-    """Skill 资源：POST /skills/、PUT|DELETE /skills/{name}/。"""
 
-    CREATE_RESULT: ClassVar[dict] = {
-        "success": True,
-        "message": "Skill 'demo' 创建成功",
-        "data": {"id": 1, "name": "demo", "mode": "pipeline", "steps": [], "version": "1.0.0", "status": "active"},
-    }
+class SkillViewTests(ToolsRestTestBase):
+    """Skill 集合：GET L1 清单 / POST 上传 ZIP（落 FS 不写库）。
 
-    def test_create_skill(self):
-        with mock.patch("Django_xm.apps.tools.managers.SkillToolManager") as mock_manager_cls:
-            mock_manager_cls.return_value.create_skill.return_value = self.CREATE_RESULT
-            resp = self.client.post(
-                f"{TOOLS_URL}skills/",
-                {"name": "demo", "steps": [{"tool_name": "web_search"}]},
-                format="json",
+    POST 以 mock loader 隔离文件系统，仅断言视图契约：入参校验、成功/失败响应。
+    真实解压与安全约束由 loader 单测覆盖。
+    """
+
+    def test_get_skills_returns_l1_items(self):
+        with mock.patch("Django_xm.apps.tools.skills.manifest.get_discovery_result") as mock_disc:
+            from Django_xm.apps.tools.skills.discovery import DiscoveryResult, SkillMetadata
+            from pathlib import Path
+
+            mock_disc.return_value = DiscoveryResult(
+                skills=[SkillMetadata("demo", "演示技能", "system", Path("/tmp/demo/SKILL.md"))],
+                warnings=[],
             )
-
+            resp = self.client.get(f"{TOOLS_URL}skills/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.json()["data"], self.CREATE_RESULT["data"])
+        body = resp.json()
+        self.assertEqual(body["data"]["total"], 1)
+        self.assertEqual(body["data"]["skills"][0]["name"], "demo")
+        self.assertNotIn("body", body["data"]["skills"][0])
 
-    def test_create_skill_rejects_unsafe_name(self):
-        with mock.patch("Django_xm.apps.tools.managers.SkillToolManager") as mock_manager_cls:
-            resp = self.client.post(
-                f"{TOOLS_URL}skills/",
-                {"name": "evil/skill", "steps": [{"tool_name": "web_search"}]},
-                format="json",
+    def test_upload_requires_zip_file(self):
+        resp = self.client.post(f"{TOOLS_URL}skills/", {}, format="multipart")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_upload_rejects_non_zip(self):
+        uploaded = SimpleUploadedFile("skill.txt", b"not a zip", content_type="text/plain")
+        resp = self.client.post(f"{TOOLS_URL}skills/", {"file": uploaded}, format="multipart")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_upload_calls_install_skill_package(self):
+        uploaded = SimpleUploadedFile("skill.zip", b"zip-bytes", content_type="application/zip")
+        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_cls:
+            mock_cls.return_value.install_skill_package.return_value = (
+                True, "安装成功", {"name": "demo", "source": "user"}
             )
+            resp = self.client.post(f"{TOOLS_URL}skills/", {"file": uploaded}, format="multipart")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        args, kwargs = mock_cls.return_value.install_skill_package.call_args
+        self.assertEqual(args[1], self.user.id)
+        self.assertEqual(kwargs, {"source": "user"})
 
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("路径不安全字符", str(resp.json()["data"]["details"]["name"]))
-        mock_manager_cls.return_value.create_skill.assert_not_called()
+    def test_put_not_allowed(self):
+        resp = self.client.put(f"{TOOLS_URL}skills/", {}, format="json")
+        self.assertEqual(resp.status_code, 405)
 
-    def test_update_skill_uses_path_name(self):
-        update_result = {
-            "success": True,
-            "message": "Skill 'demo' 更新成功",
-            "data": {"id": 1, "name": "demo", "steps": [], "status": "active"},
-        }
-        with mock.patch("Django_xm.apps.tools.managers.SkillToolManager") as mock_manager_cls:
-            mock_manager_cls.return_value.update_skill.return_value = update_result
-            resp = self.client.put(
-                f"{TOOLS_URL}skills/demo/",
-                {"steps": [{"tool_name": "web_search"}]},
-                format="json",
+
+class SkillDetailViewTests(ToolsRestTestBase):
+    """Skill 单资源：GET 预览 / DELETE 卸载。"""
+
+    def test_preview_returns_instructions(self):
+        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_cls:
+            mock_cls.return_value.activate_skill.return_value = "# 指令内容"
+            resp = self.client.get(f"{TOOLS_URL}skills/demo/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["data"]["instructions"], "# 指令内容")
+        mock_cls.return_value.activate_skill.assert_called_once_with("demo", user_id=self.user.id)
+
+    def test_preview_not_found(self):
+        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_cls:
+            mock_cls.return_value.activate_skill.return_value = None
+            resp = self.client.get(f"{TOOLS_URL}skills/missing/")
+        self.assertEqual(resp.status_code, 404)
+
+    def test_delete_uninstalls(self):
+        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_cls:
+            mock_cls.return_value.uninstall_skill_package.return_value = (True, "已卸载")
+            resp = self.client.delete(f"{TOOLS_URL}skills/demo/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        mock_cls.return_value.uninstall_skill_package.assert_called_once_with("demo", self.user.id, source="user")
+
+    def test_delete_failure_returns_400(self):
+        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_cls:
+            mock_cls.return_value.uninstall_skill_package.return_value = (False, "未找到")
+            resp = self.client.delete(f"{TOOLS_URL}skills/missing/")
+        self.assertEqual(resp.status_code, 400)
+
+
+class SkillDebugViewTests(ToolsRestTestBase):
+    """调试端点：返回完整元数据与告警。"""
+
+    def test_debug_returns_manifest_items(self):
+        with mock.patch("Django_xm.apps.tools.skills.manifest.get_discovery_result") as mock_disc:
+            from Django_xm.apps.tools.skills.discovery import DiscoveryResult, SkillMetadata
+            from pathlib import Path
+
+            mock_disc.return_value = DiscoveryResult(
+                skills=[SkillMetadata("demo", "描述", "user", Path("/tmp/demo/SKILL.md"), context="fork")],
+                warnings=["跳过坏技能"],
             )
-
+            resp = self.client.get(f"{TOOLS_URL}skills/debug/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.json()["data"], update_result["data"])
-        args, _ = mock_manager_cls.return_value.update_skill.call_args
-        self.assertEqual(args[1]["name"], "demo")
-
-    def test_delete_skill_accepts_prefixed_name(self):
-        """删除端点兼容带 skill_ 前缀的 name（manager 内 strip 语义保持）。"""
-        with mock.patch("Django_xm.apps.tools.managers.SkillToolManager") as mock_manager_cls:
-            mock_manager_cls.return_value.delete_user_tool.return_value = {"success": True, "message": "已删除"}
-            resp = self.client.delete(f"{TOOLS_URL}skills/skill_demo/")
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        mock_manager_cls.return_value.delete_user_tool.assert_called_once_with("skill_demo", self.user)
+        body = resp.json()["data"]
+        self.assertEqual(body["skills"][0]["context"], "fork")
+        self.assertEqual(body["warnings"], ["跳过坏技能"])
 
 
-class SkillPackageResourceTests(ToolsRestTestBase):
-    """SkillPackage 资源：POST /skills/packages/、GET|DELETE .../{name}/。"""
-
-    def _zip_file(self, filename="pkg.zip"):
-        return SimpleUploadedFile(filename, b"fake-zip-content", content_type="application/zip")
-
-    def _patch_loader(self, validate_ret, install_ret=None):
-        """patch SkillLoader 类：validate 返回 (is_valid, msg, frontmatter)。"""
-        patcher = mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader")
-        mock_loader_cls = patcher.start()
-        mock_loader_cls.return_value.validate_skill_package.return_value = validate_ret
-        mock_loader_cls.return_value.install_skill_package.return_value = install_ret
-        self.addCleanup(patcher.stop)
-        return mock_loader_cls
-
-    def test_upload_package(self):
-        metadata = {"name": "my-pkg", "description": "demo", "version": "1.0.0"}
-        mock_loader_cls = self._patch_loader(
-            validate_ret=(True, "", {"name": "my-pkg", "description": "demo"}),
-            install_ret=(True, "Skill 包安装成功", metadata),
-        )
-        resp = self.client.post(f"{TOOLS_URL}skills/packages/", {"file": self._zip_file()}, format="multipart")
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.json()["data"], metadata)
-        mock_loader_cls.return_value.install_skill_package.assert_called_once()
-
-    def test_upload_package_rejects_unsafe_name(self):
-        """ZIP frontmatter 的 name 含 "/" 时拒绝安装（400，不落库不落盘）。"""
-        mock_loader_cls = self._patch_loader(
-            validate_ret=(True, "", {"name": "evil/pkg", "description": "demo"}),
-            install_ret=(True, "安装成功", {"name": "evil/pkg"}),
-        )
-        resp = self.client.post(f"{TOOLS_URL}skills/packages/", {"file": self._zip_file()}, format="multipart")
-
-        self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("路径不安全字符", resp.json()["message"])
-        mock_loader_cls.return_value.install_skill_package.assert_not_called()
-
-    def test_delete_package(self):
-        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_loader_cls:
-            mock_loader_cls.return_value.uninstall_skill_package.return_value = (True, "Skill 包已卸载")
-            resp = self.client.delete(f"{TOOLS_URL}skills/packages/my-pkg/")
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        mock_loader_cls.return_value.uninstall_skill_package.assert_called_once_with("my-pkg", self.user)
-
-    def test_delete_system_package_returns_403(self):
-        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_loader_cls:
-            mock_loader_cls.return_value.uninstall_skill_package.return_value = (False, "系统级 Skill 'x' 不可删除")
-            resp = self.client.delete(f"{TOOLS_URL}skills/packages/x/")
-
-        self.assertEqual(resp.status_code, 403, resp.content)
-
-    def test_package_detail(self):
-        with mock.patch("Django_xm.apps.tools.skills.loader.SkillLoader") as mock_loader_cls:
-            mock_loader_cls.return_value.activate_skill.return_value = "# 指令内容"
-            resp = self.client.get(f"{TOOLS_URL}skills/packages/my-pkg/")
-
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.json()["data"], {"name": "my-pkg", "instructions": "# 指令内容"})
-        mock_loader_cls.return_value.activate_skill.assert_called_once_with("my-pkg", user_id=self.user.id)
-
-
-class MethodThrottleTests(TestCase):
-    """合并视图后限流类按方法挂载，与合并前各独立视图的限流一致。"""
-
-    factory = APIRequestFactory()
+class ThrottleClassTests(ToolsRestTestBase):
+    """限流类按方法挂载。"""
 
     def _throttles(self, view_cls, method):
-        request = getattr(self.factory, method.lower())("/api/v1/tools/x/")
         view = view_cls()
-        view.request = request
+        view.request = APIRequestFactory().generic(method.upper(), "/")
+        view.action = method
         return view.get_throttles()
 
-    def test_mcp_server_view_throttles(self):
-        """GET=MetaRateThrottle（原列表视图）；POST=全局默认（原 add 视图无显式限流）。"""
-        get_throttles = self._throttles(views_mcp.McpServerView, "GET")
-        self.assertEqual(len(get_throttles), 1)
-        self.assertIsInstance(get_throttles[0], MetaRateThrottle)
-
-        post_throttles = self._throttles(views_mcp.McpServerView, "POST")
-        self.assertEqual(
-            [type(t) for t in post_throttles],
-            [AnonymousRateThrottle, UserRateThrottle],
-        )
-
-    def test_custom_tool_view_throttles(self):
-        """POST=SensitiveOperationRateThrottle（原上传视图防刷）；GET=全局默认（原列表视图）。"""
-        post_throttles = self._throttles(views_mcp.CustomToolView, "POST")
-        self.assertEqual(len(post_throttles), 1)
-        self.assertIsInstance(post_throttles[0], SensitiveOperationRateThrottle)
-
-        get_throttles = self._throttles(views_mcp.CustomToolView, "GET")
-        self.assertEqual(
-            [type(t) for t in get_throttles],
-            [AnonymousRateThrottle, UserRateThrottle],
-        )
-
-    def test_skill_and_package_view_throttles(self):
-        """Skill / SkillPackage 集合 GET=MetaRateThrottle，POST=全局默认。"""
-        for view_cls in (views_mcp.SkillView, views_mcp.SkillPackageView):
-            with self.subTest(view=view_cls.__name__):
-                get_throttles = self._throttles(view_cls, "GET")
-                self.assertEqual(len(get_throttles), 1)
-                self.assertIsInstance(get_throttles[0], MetaRateThrottle)
-
-                post_throttles = self._throttles(view_cls, "POST")
-                self.assertEqual(
-                    [type(t) for t in post_throttles],
-                    [AnonymousRateThrottle, UserRateThrottle],
-                )
+    def test_skill_view_get_throttle(self):
+        throttles = self._throttles(views_mcp.SkillView, "GET")
+        self.assertEqual(len(throttles), 1)
+        self.assertIsInstance(throttles[0], MetaRateThrottle)

@@ -621,8 +621,8 @@ class TodoWriteFileApprovalPolicy(TodoWriteApprovalPolicy):
 # - duckduckgo_search / weather_query / translate_text / detect_language：外部只读查询；
 # - fs_list_files / fs_search_files：会话工作区内只读（路径校验在工具层强制执行）；
 # - todo_read：只读待办；
-# - activate_skill / read_skill_resource：技能渐进式披露（读取技能说明与资源，
-#   实际技能执行由 skill_{name} 管道工具承担，走 fail-closed 兜底审批）；
+# - invoke_skill / read_skill_resource：技能渐进式披露（读取技能说明与资源，
+#   技能正文是只读指令，实际工具调用仍按各工具风险策略单独审批）；
 # - knowledge_base：知识库检索（SyncSafeRetrieverTool，纯只读检索）。
 READ_ONLY_TOOL_WHITELIST: tuple[str, ...] = (
     "calculator",
@@ -635,7 +635,7 @@ READ_ONLY_TOOL_WHITELIST: tuple[str, ...] = (
     "fs_list_files",
     "fs_search_files",
     "todo_read",
-    "activate_skill",
+    "invoke_skill",
     "read_skill_resource",
     "knowledge_base_search",
 )

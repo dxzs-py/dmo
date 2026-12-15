@@ -21,6 +21,8 @@ class BaseAgentBuilder:
         )
 
     async def _build_internal(self, config) -> Any:
+        from asgiref.sync import sync_to_async
+
         from Django_xm.apps.agent_hub.middleware import build_middleware
         from Django_xm.apps.agent_hub.tool_resolver import resolve_tools
 
@@ -28,6 +30,22 @@ class BaseAgentBuilder:
         model = config.model
         tools = await resolve_tools(config)
         middleware_stack = build_middleware(config)
+
+        # Skill paths 条件激活（B4，仅 chat/主 agent；子代理无需重复匹配）
+        if not getattr(config, "name", None) and tools:
+            try:
+                from Django_xm.apps.tools.skills.manifest import get_path_conditional_skills
+                from Django_xm.apps.tools.skills.paths_middleware import SkillPathsMiddleware
+
+                conditional = await sync_to_async(get_path_conditional_skills, thread_sensitive=True)(
+                    user_id=getattr(config, "user_id", None)
+                )
+                if conditional:
+                    middleware_stack.append(SkillPathsMiddleware(conditional))
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).warning("挂载 SkillPathsMiddleware 失败，降级为无 paths 激活", exc_info=True)
 
         # 显式注入 ApprovalMiddleware（与 deep_builder 共用 ensure_approval_middleware）
         # 审批机制是核心安全能力，应对所有有工具的 agent 强制启用，与 chat/deep_research/learning 三模块统一

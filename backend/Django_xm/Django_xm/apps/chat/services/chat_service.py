@@ -257,6 +257,9 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
 
         tracker_model_id = model_name or ai_settings.openai_model
         usage_tracker = create_usage_tracker(model_id=tracker_model_id, context_window=effective_window)
+        # start 信令预算的降级窗口：降级发生时由 sync_usage_tracker_model 优先
+        # 切到此值（按设置页全局 fallback_chat_model 预先算好）。
+        usage_tracker.fallback_context_window = data.get("fallback_context_window")
         token_detail_tracker = create_token_detail_tracker()
         stream_start_time = time.time()
 

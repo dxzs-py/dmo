@@ -958,12 +958,6 @@ class ResearchSessionExecutor(SessionExecutor):
 
         return await build_research_agent(self.params, thread_id=self.thread_id, user_id=self.user_id)
 
-    def _load_skill_dirs(self, selected_skill_names: list[str]) -> list[str]:
-        """加载选中 Skill 包目录（薄委托 load_skill_dirs）。"""
-        from Django_xm.apps.research.services.agent_assembly import load_skill_dirs
-
-        return load_skill_dirs(selected_skill_names, user_id=self.user_id)
-
     # ------------------------------------------------------------------
     # 取消终态化（C1/P2-1）
     # ------------------------------------------------------------------

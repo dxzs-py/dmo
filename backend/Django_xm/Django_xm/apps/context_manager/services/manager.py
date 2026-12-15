@@ -156,7 +156,13 @@ class ContextManager:
         return self._circuit_breaker.detect_injection(text)
 
     def allocate_budget(self, model_name: str) -> None:
-        self._token_budget_manager.allocate(model_name)
+        # checkpointer 路径复用会话级窗口（apply_context_window 已在会话开头
+        # 写入），不得按模型名查表覆盖——否则用户选的档位在带记忆会话里失效。
+        self._token_budget_manager.allocate(
+            model_name,
+            limit=self._session_context_window,
+            output_reserve=self._session_max_output_tokens,
+        )
 
     def mark_long_term(
         self,

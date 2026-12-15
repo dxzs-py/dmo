@@ -19,17 +19,10 @@ export const toolsAPI = {
     const { name, ...rest } = data
     return apiClient.put(`/tools/custom/${encodeURIComponent(name)}/`, rest)
   },
-  // Skill CRUD
-  getSkillList(params = {}) { return apiClient.get('/tools/skills/', { params }) },
-  createSkill(data) { return apiClient.post('/tools/skills/', data) },
-  updateSkill(data) {
-    const { name, ...rest } = data
-    return apiClient.put(`/tools/skills/${encodeURIComponent(name)}/`, rest)
-  },
-  deleteSkill(data) { return apiClient.delete(`/tools/skills/${encodeURIComponent(data.name)}/`) },
-  // Skill 包管理（Agent Skills 规范）
-  getSkillPackages() { return apiClient.get('/tools/skills/packages/') },
-  uploadSkillPackage(formData) { return apiClient.post('/tools/skills/packages/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }) },
-  deleteSkillPackage(data) { return apiClient.delete(`/tools/skills/packages/${encodeURIComponent(data.name)}/`) },
-  getSkillPackageDetail(params) { return apiClient.get(`/tools/skills/packages/${encodeURIComponent(params.name)}/`) },
+  // Skill（文件系统发现，上传走 OS 不写库）
+  getSkills() { return apiClient.get('/tools/skills/') },
+  uploadSkill(formData) { return apiClient.post('/tools/skills/', formData, { headers: { 'Content-Type': 'multipart/form-data' } }) },
+  getSkillDetail(name) { return apiClient.get(`/tools/skills/${encodeURIComponent(name)}/`) },
+  deleteSkill(name) { return apiClient.delete(`/tools/skills/${encodeURIComponent(name)}/`) },
+  getSkillDebug() { return apiClient.get('/tools/skills/debug/') },
 }

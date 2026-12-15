@@ -17,9 +17,8 @@ urlpatterns = [
     # 自定义工具资源
     path("custom/", views_mcp.CustomToolView.as_view(), name="custom_tools_list"),
     path("custom/<str:name>/", views_mcp.CustomToolDetailView.as_view(), name="custom_tool_detail"),
-    # Skill 资源（packages 子资源须先于 <str:name> 注册）
-    path("skills/packages/", views_mcp.SkillPackageView.as_view(), name="skill_packages_list"),
-    path("skills/packages/<str:name>/", views_mcp.SkillPackageDetailView.as_view(), name="skill_package_detail"),
+    # Skill 资源（文件系统发现，上传走 OS 不写库）
+    path("skills/debug/", views_mcp.SkillDebugView.as_view(), name="skill_debug"),
     path("skills/", views_mcp.SkillView.as_view(), name="skills_list"),
     path("skills/<str:name>/", views_mcp.SkillDetailView.as_view(), name="skill_detail"),
 ]

@@ -630,8 +630,8 @@ const onHelperProviderChange = (providerId) => {
 
 const saveChatModels = async () => {
   // 前端先校验：全局默认输出上限不能超过所有模型上限的最小值
-  if (globalForm.defaultMaxOutputTokens > globalOutputCeiling) {
-    ElMessage.warning(`输出上限不能超过 ${globalOutputCeiling}（所有模型上限的最小值），已自动压低`)
+  if (globalForm.defaultMaxOutputTokens > globalOutputCeiling.value) {
+    ElMessage.warning(`输出上限不能超过 ${globalOutputCeiling.value}（所有模型上限的最小值），已自动压低`)
     globalForm.defaultMaxOutputTokens = globalOutputCeiling
   }
   chatModelSaving.value = true

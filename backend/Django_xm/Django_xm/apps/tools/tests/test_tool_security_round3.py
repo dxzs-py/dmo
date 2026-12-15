@@ -517,7 +517,7 @@ class ToolRegistryConsistencyTests(SimpleTestCase):
     )
     # 动态创建工具（agent 构建期按用户/知识库实例化，无模块级单例）
     DYNAMIC_TOOLS: frozenset = frozenset(
-        {"activate_skill", "read_skill_resource", "knowledge_base", "knowledge_base_search"}
+        {"invoke_skill", "read_skill_resource", "knowledge_base", "knowledge_base_search"}
     )
     # 系统编排工具（非审批类 interrupt，显式豁免：SYSTEM_ORCHESTRATION_TOOLS）
     ORCHESTRATION_EXEMPT: frozenset = frozenset({"wait_for_subagent"})

@@ -118,7 +118,6 @@ _RAW_CONTENT_TOOL_NAMES = frozenset(
     {
         "web_fetch",
         "web_search",
-        "skill_web_research",
     }
 )
 _RAW_CONTENT_TOOL_PREFIXES = ("knowledge_base_",)
@@ -144,7 +143,7 @@ def get_tool_metadata(tool_name: str, tools: list | None = None) -> dict[str, An
 
     替代原 chat_service.py 中硬编码的：
     - weather_tools = ["get_daily_weather", "get_weather_forecast", "get_weather"]
-    - raw_content_tools = {"web_fetch", "web_search", "skill_web_research"}
+    - raw_content_tools = {"web_fetch", "web_search"}
     - tool_name.startswith("knowledge_base_")
     """
     meta = dict(_DEFAULT_TOOL_META)

@@ -354,9 +354,14 @@ UPLOADS_DIR = PROJECT_ROOT / project_cfg.data_uploads_path
 MEDIA_ROOT = DATA_DIR / "media"
 
 TOOLS_DIR = DATA_DIR / "tools"
-TOOLS_SKILLS_DIR = TOOLS_DIR / "skills"
 TOOLS_LANGCHAIN_DIR = TOOLS_DIR / "langchain"
 TOOLS_MCP_DIR = TOOLS_DIR / "mcp"
+
+# Skill 子系统：文件系统为唯一真相源，两层目录 + L1 清单
+SKILLS_DIR = DATA_DIR / "skills"
+SKILLS_SYSTEM_DIR = SKILLS_DIR / "system"
+SKILLS_USERS_DIR = SKILLS_DIR / "users"
+SKILLS_L1_MANIFEST_PATH = SKILLS_DIR / "l1_manifest.json"
 
 # ==================== 验证码字体（跨平台渲染一致性） ====================
 # 仓库内置 DejaVu Sans（Bitstream Vera 许可，允许再分发，见 apps/users/fonts/LICENSE_DEJAVU）。
@@ -374,9 +379,11 @@ for directory in [
     DATA_DIR,
     UPLOADS_DIR,
     TOOLS_DIR,
-    TOOLS_SKILLS_DIR,
     TOOLS_LANGCHAIN_DIR,
     TOOLS_MCP_DIR,
+    SKILLS_DIR,
+    SKILLS_SYSTEM_DIR,
+    SKILLS_USERS_DIR,
     MEDIA_ROOT,
     LOGS_DIR,
     CELERYBEAT_DIR,

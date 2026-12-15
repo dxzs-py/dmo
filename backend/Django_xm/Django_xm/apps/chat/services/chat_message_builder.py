@@ -67,10 +67,6 @@ class ChatMessageBuilder:
             return HumanMessage(content=content)
 
         user_content = await self.abuild_user_content(data)
-        if user_content.get("hint"):
-            data["_attachment_hint"] = user_content["hint"]
-        if user_content["type"] == "multimodal":
-            return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
         return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
 
     def create_human_message(self, data: dict[str, Any]) -> HumanMessage:
@@ -84,10 +80,6 @@ class ChatMessageBuilder:
             return HumanMessage(content=content)
 
         user_content = self.build_user_content(data)
-        if user_content.get("hint"):
-            data["_attachment_hint"] = user_content["hint"]
-        if user_content["type"] == "multimodal":
-            return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
         return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
 
     @staticmethod

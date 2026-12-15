@@ -1,8 +1,9 @@
 import logging
+import os
 
 from asgiref.sync import sync_to_async
 from drf_spectacular.utils import extend_schema
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
@@ -295,11 +296,7 @@ class ToolListView(APIView):
 
     @extend_schema(responses={200: EmptySerializer})
     def get(self, request):
-        from Django_xm.apps.tools.managers import (
-            LangChainToolManager,
-            McpToolManager,
-            SkillToolManager,
-        )
+        from Django_xm.apps.tools.managers import LangChainToolManager, McpToolManager
 
         tool_type = request.query_params.get("type", "").strip()
         user = request.user
@@ -307,13 +304,12 @@ class ToolListView(APIView):
         managers = {
             "langchain": LangChainToolManager(),
             "mcp": McpToolManager(),
-            "skill": SkillToolManager(),
         }
 
         if tool_type:
             if tool_type not in managers:
                 raise BaseAppError(
-                    f"无效的工具类型 '{tool_type}'，可选值: langchain, mcp, skill",
+                    f"无效的工具类型 '{tool_type}'，可选值: langchain, mcp",
                     business_code=ErrorCode.VALIDATION_FAILED,
                 )
             tools = managers[tool_type].get_tool_info_list(user)
@@ -533,201 +529,110 @@ class CustomToolDetailView(APIView):
 
 
 # ---------------------------------------------------------------------------
-# Skill 资源（GET/POST /skills/、PUT/DELETE /skills/{name}/）
+# Skill 资源（只读取自文件系统 L1 清单）
 # ---------------------------------------------------------------------------
 
 
 class SkillView(MethodThrottleMixin, APIView):
-    """Skill 集合视图：GET 列表 / POST 创建自定义 Skill"""
+    """Skill 集合：GET 文件系统 L1 清单 / POST 上传 ZIP 安装到用户层。"""
 
     permission_classes = [IsAuthenticated]
-    # GET 列表保留独立 meta 额度（页面加载即请求的只读接口）；POST 沿用全局默认限流
-    throttle_classes_by_method = {"GET": [MetaRateThrottle]}
+    throttle_classes_by_method = {
+        "GET": [MetaRateThrottle],
+        "POST": [SensitiveOperationRateThrottle],
+    }
 
     @extend_schema(responses={200: EmptySerializer})
     def get(self, request):
-        from Django_xm.apps.tools.managers import SkillToolManager
+        from Django_xm.apps.tools.skills.manifest import get_discovery_result
 
-        manager = SkillToolManager()
-        skills = manager.get_tool_info_list(request.user)
-        return success_response(data={"skills": skills, "total": len(skills)})
-
-    @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
-    def post(self, request):
-        from Django_xm.apps.tools.managers import SkillToolManager
-        from Django_xm.apps.tools.serializers import SkillCreateSerializer
-
-        serializer = SkillCreateSerializer(data=request.data)
-        if not serializer.is_valid():
-            raise BaseAppError(
-                "数据验证失败",
-                business_code=ErrorCode.VALIDATION_FAILED,
-                data={"details": serializer.errors},
-            )
-
-        manager = SkillToolManager()
-        result = manager.create_skill(request.user, serializer.validated_data)
-        return _handle_crud_result(result, result.get("message", "Skill 创建成功"))
-
-
-class SkillDetailView(APIView):
-    """Skill 资源视图：PUT 更新 / DELETE 删除（name 经 URL path 传递）"""
-
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
-    def put(self, request, name):
-        from Django_xm.apps.tools.managers import SkillToolManager
-        from Django_xm.apps.tools.serializers import SkillCreateSerializer
-
-        # name 以 path 为准（body 携带 name 时忽略），保持资源标识单一来源
-        data = {**request.data, "name": name}
-        serializer = SkillCreateSerializer(data=data)
-        if not serializer.is_valid():
-            raise BaseAppError(
-                "数据验证失败",
-                business_code=ErrorCode.VALIDATION_FAILED,
-                data={"details": serializer.errors},
-            )
-
-        manager = SkillToolManager()
-        result = manager.update_skill(request.user, serializer.validated_data)
-        return _handle_crud_result(result, result.get("message", "Skill 更新成功"))
-
-    @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
-    def delete(self, request, name):
-        from Django_xm.apps.tools.managers import SkillToolManager
-
-        manager = SkillToolManager()
-        result = manager.delete_user_tool(name, request.user)
-        return _handle_crud_result(result, result.get("message", "Skill 已删除"))
-
-
-# ============================================================
-# Skill 包管理（Agent Skills 规范）
-# GET/POST /skills/packages/、GET/DELETE /skills/packages/{name}/
-# ============================================================
-
-
-class SkillPackageView(MethodThrottleMixin, APIView):
-    """Skill 包集合视图：GET 列表 / POST 上传 ZIP 包"""
-
-    permission_classes = [IsAuthenticated]
-    # GET 列表保留独立 meta 额度（页面加载即请求的只读接口）；POST 沿用全局默认限流
-    throttle_classes_by_method = {"GET": [MetaRateThrottle]}
-
-    @extend_schema(responses={200: EmptySerializer})
-    def get(self, request):
-        from Django_xm.apps.tools.models import SkillPackage
-
-        user_skills = SkillPackage.objects.filter(user=request.user).select_related("category")
-        system_skills = SkillPackage.objects.filter(source="system").select_related("category")
-        all_skills = user_skills | system_skills
-
-        data = []
-        for pkg in all_skills:
-            data.append(
-                {
-                    "name": pkg.name,
-                    "description": pkg.description,
-                    "version": pkg.version,
-                    "license": pkg.license,
-                    "compatibility": pkg.compatibility,
-                    "tool_type": pkg.tool_type,
-                    "category": _build_user_tool_category_info(pkg)
-                    if pkg.category
-                    else {"code": "general", "name": "通用"},
-                    "source": pkg.source,
-                    "status": pkg.status,
-                    "visibility": "selectable",
-                    "tier": "extended",
-                    "created_at": pkg.created_at.isoformat() if pkg.created_at else None,
-                    "updated_at": pkg.updated_at.isoformat() if pkg.updated_at else None,
-                }
-            )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(data, request)
-        if page is not None:
-            return paginator.get_paginated_response(page)
+        result = get_discovery_result(user_id=request.user.id)
+        skills = [meta.to_l1_item() for meta in result.skills]
+        data = {
+            "skills": skills,
+            "warnings": result.warnings,
+            "total": len(skills),
+        }
         return success_response(data=data)
 
     @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
     def post(self, request):
-        from Django_xm.apps.tools.serializers import (
-            RESOURCE_NAME_ERROR_MESSAGE,
-            RESOURCE_NAME_PATTERN,
-        )
         from Django_xm.apps.tools.skills.loader import SkillLoader
 
-        uploaded_file = request.FILES.get("file")
-        if not uploaded_file:
+        uploaded = request.FILES.get("file")
+        if uploaded is None:
             raise BaseAppError("请上传 ZIP 文件", business_code=ErrorCode.INVALID_PARAMS)
-
-        if not uploaded_file.name.endswith(".zip"):
+        if not uploaded.name.lower().endswith(".zip"):
             raise BaseAppError("仅支持 .zip 格式的 Skill 包", business_code=ErrorCode.INVALID_PARAMS)
 
-        # 保存临时文件
         import tempfile
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-            for chunk in uploaded_file.chunks():
+            for chunk in uploaded.chunks():
                 tmp.write(chunk)
             tmp_path = tmp.name
-
         try:
-            loader = SkillLoader()
-            # name 将作为资源标识符进入 URL path（删除/切换/详情端点），
-            # 上传入口前置校验字符集，拒绝 "/" 等路径不安全字符
-            is_valid, _, frontmatter = loader.validate_skill_package(tmp_path)
-            if is_valid and frontmatter:
-                pkg_name = frontmatter.get("name", "")
-                if not RESOURCE_NAME_PATTERN.match(pkg_name):
-                    raise BaseAppError(RESOURCE_NAME_ERROR_MESSAGE, business_code=ErrorCode.VALIDATION_FAILED)
-
-            success, message, metadata = loader.install_skill_package(tmp_path, request.user, source="user")
-            if success:
-                return success_response(data=metadata, message=message)
-            raise BaseAppError(message, business_code=ErrorCode.INVALID_PARAMS)
+            ok, msg, metadata = SkillLoader().install_skill_package(tmp_path, request.user.id, source="user")
+            if not ok:
+                raise BaseAppError(msg, business_code=ErrorCode.INVALID_PARAMS)
+            return success_response(data=metadata, message=msg)
         finally:
-            import os
-
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
 
-class SkillPackageDetailView(APIView):
-    """Skill 包资源视图：GET 查看 SKILL.md 内容 / DELETE 卸载（name 经 URL path 传递）"""
+class SkillDetailView(MethodThrottleMixin, APIView):
+    """Skill 单资源：GET 预览 SKILL.md 正文 / DELETE 卸载用户层技能。"""
 
     permission_classes = [IsAuthenticated]
+    throttle_classes_by_method = {
+        "GET": [MetaRateThrottle],
+        "DELETE": [SensitiveOperationRateThrottle],
+    }
 
-    # 显式 operation_id：避免与集合视图 SkillPackageView 的自动生成 id 冲突（W001）
-    @extend_schema(operation_id="tools_skill_package_detail", responses={200: EmptySerializer})
+    @extend_schema(responses={200: EmptySerializer})
     def get(self, request, name):
         from Django_xm.apps.tools.skills.loader import SkillLoader
 
-        loader = SkillLoader()
-        content = loader.activate_skill(name, user_id=request.user.id)
-        if content is None:
-            raise NotFound(f"未找到 Skill '{name}' 或 SKILL.md 不存在")
-
-        return success_response(
-            data={
-                "name": name,
-                "instructions": content,
-            }
-        )
+        body = SkillLoader().activate_skill(name, user_id=request.user.id)
+        if body is None:
+            raise NotFound(f"未找到 Skill '{name}' 或其 SKILL.md 不存在")
+        return success_response(data={"name": name, "instructions": body})
 
     @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
     def delete(self, request, name):
         from Django_xm.apps.tools.skills.loader import SkillLoader
 
-        loader = SkillLoader()
-        success, message = loader.uninstall_skill_package(name, request.user)
-        if success:
-            return success_response(message=message)
-        if "系统级" in message:
-            raise PermissionDenied(message)
-        raise BaseAppError(message, business_code=ErrorCode.INVALID_PARAMS)
+        ok, msg = SkillLoader().uninstall_skill_package(name, request.user.id, source="user")
+        if not ok:
+            raise BaseAppError(msg, business_code=ErrorCode.INVALID_PARAMS)
+        return success_response(message=msg)
+
+
+class SkillDebugView(APIView):
+    """Skill 诊断端点：返回 L1 清单完整元数据与告警（含不可用技能原因）。"""
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [MetaRateThrottle]
+
+    @extend_schema(responses={200: EmptySerializer})
+    def get(self, request):
+        from Django_xm.apps.context_manager.config import context_settings
+        from Django_xm.apps.tools.skills.manifest import get_discovery_result
+        from Django_xm.apps.tools.skills.usage import get_invocation_counts_sync
+
+        result = get_discovery_result(user_id=request.user.id)
+        return success_response(
+            data={
+                "skills": [meta.to_manifest_item() for meta in result.skills],
+                "warnings": result.warnings,
+                "listing_budget": {
+                    "max_chars": context_settings.skill_listing_max_chars,
+                    "description_max_chars": context_settings.skill_description_max_chars,
+                    "invocation_counts": get_invocation_counts_sync(request.user.id),
+                },
+            }
+        )
 
 
 class ToolMetaView(APIView):

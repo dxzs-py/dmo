@@ -59,7 +59,6 @@ DEEP_RESEARCH_SYSTEM_PROMPT: str = (
     "## 沙箱目录说明\n"
     "/sandbox/ 目录是 Agent 工具区，用于存放和运行工具资源。\n"
     "允许写入的 sandbox 子目录：\n"
-    "- /sandbox/skills/ — Skill 工具脚本\n"
     "- /sandbox/mcp/ — MCP 工具资源\n"
     "- /sandbox/deps/ — 第三方依赖\n"
     "- /sandbox/tmp/ — Agent 临时文件\n"

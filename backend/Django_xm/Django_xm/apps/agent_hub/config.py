@@ -56,7 +56,7 @@ def resolve_agent_type_str(config) -> str:
 # 同步断言由 Django_xm.apps.ai_engine.tests.test_capability_defaults 保证。
 AGENT_CAPABILITIES_DEFAULT: dict[str, list[str]] = _ai_engine_settings.AGENT_CAPABILITIES_DEFAULT
 
-_SUBAGENT_EXCLUSIVE_FIELDS = ("subagents", "skills", "memory", "permissions", "backend")
+_SUBAGENT_EXCLUSIVE_FIELDS = ("subagents", "memory", "permissions", "backend")
 _SIMPLE_AGENT_TYPES = {AgentType.BASE, AgentType.RAG, AgentType.SAFE_RAG}
 _RAG_TYPES = {AgentType.RAG, AgentType.SAFE_RAG}
 
@@ -94,7 +94,6 @@ class AgentConfig:
     user_id: int | None = None
     session_id: str | None = None
     subagents: list | None = None
-    skills: list[str] | None = None
     memory: list[str] | None = None
     permissions: Any | None = None
     backend: Any | None = None

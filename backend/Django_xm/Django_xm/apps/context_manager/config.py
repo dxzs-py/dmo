@@ -169,8 +169,20 @@ class ContextManagerSettings(BaseSettings):
         default=0.5, ge=0.2, le=0.8, description="参数递进模式检测阈值，参数多样性高于此值视为合理重复"
     )
     loop_multi_call_safe_tools: str = Field(
-        default="fs_write_file,fs_read_file,knowledge_base,shell_exec,spawn_sub_agent,skill_agent-browser,skill_baidu-search",
+        default="fs_write_file,fs_read_file,knowledge_base,shell_exec,spawn_sub_agent,invoke_skill,read_skill_resource",
         description="多调用安全工具列表（逗号分隔，这些工具天然需要多次调用）",
+    )
+
+    # ── Skill L1 清单预算（B4） ──
+    skill_listing_max_chars: int = Field(
+        default=8000,
+        ge=1000,
+        description="技能 L1 清单 description 总字符预算（名字恒在，超出时低频技能描述优先裁剪）",
+    )
+    skill_description_max_chars: int = Field(
+        default=1536,
+        ge=100,
+        description="单条技能 description 字符上限（对齐 Claude Code 的 1536 字符上限）",
     )
 
     # ── deep_research 动态 prompt 上下文（opt-in） ──

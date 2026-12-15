@@ -182,10 +182,9 @@ _CORE_TOOL_NAMES = frozenset(
 _REMOVABLE_TOOL_CATEGORIES = {
     "reduced": frozenset(
         {
-            # skill 工具（前缀 skill_）
-            "skill_baidu-search",
-            "skill_agent-browser",
-            "skill_ontology",
+            # skill 披露工具（系统工具，降级时优先移除）
+            "invoke_skill",
+            "read_skill_resource",
             # MCP 工具
             "sequentialthinking",
             # 代理工具

@@ -208,6 +208,8 @@ class SubAgentRuntime:
             # 关联工具调用：spawn 工具自身的 tool_call_id（框架执行时注入），
             # 前端据此将子代理卡片精确关联到触发派生的 tool_call。
             "spawn_tool_call_id": spawn_tool_call_id or "",
+            # skill fork 审批预授权（B3）：持久化以免重启恢复后丢失 allowed-tools 上下文
+            "_skill_allowed_tools": (configurable or {}).get("_skill_allowed_tools") or [],
         }
 
         instance = await self._create_instance(

@@ -106,9 +106,17 @@ class CrossSessionContextWindowTests(unittest.TestCase):
         self.manager = _make_manager()
 
     def test_window_limits_scored_items(self):
-        """窗口=3 时仅 3 条参与相关性评分；窗口=8 时全部 8 条参与。"""
+        """窗口=3 时仅 3 条参与相关性评分；窗口=8 时全部 8 条参与。
+
+        批量 embedding 改造后，逐条评分入口由 _compute_relevance 换成
+        _combine_relevance（embedding 分数由 _compute_embedding_scores_batch
+        预先批量算好传入），因此 mock 目标随之更新，测试意图不变。
+        """
         with mock.patch.object(ContextManager, "_ensure_store", return_value=self.store), mock.patch.object(
-            ContextManager, "_compute_relevance", return_value=0.9
+            ContextManager, "_compute_embedding_scores_batch",
+            side_effect=lambda _query, summaries: [None] * len(summaries),
+        ), mock.patch.object(
+            ContextManager, "_combine_relevance", return_value=0.9
         ) as mock_relevance:
             with mock.patch.object(context_settings, "cross_session_context_window", 3):
                 context = self.manager._load_cross_session_context("projectX")
@@ -124,7 +132,7 @@ class CrossSessionContextWindowTests(unittest.TestCase):
     def test_windowed_search_returns_empty_for_unrelated_query(self):
         """无关 query → 词重叠/实体均无命中（Embedding 相似度桩为不可用）→ 不注入。"""
         with mock.patch.object(ContextManager, "_ensure_store", return_value=self.store), mock.patch.object(
-            ContextManager, "_compute_embedding_similarity", return_value=None
+            ContextManager, "_compute_embedding_scores_batch", return_value=[]
         ):
             context = self.manager._load_cross_session_context("完全不相关的查询xyz")
         self.assertEqual(context, "")

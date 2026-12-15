@@ -1,273 +1,185 @@
 <script setup>
-import { ref, computed, watch, inject } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Edit, View, Refresh } from '@element-plus/icons-vue'
-import { toolsAPI } from '@/api/tools'
-import { useToolsStore } from '@/stores/tools'
-import { extractErrorMessage } from '@/utils/apiErrorHandler'
-import { useSelectableList } from '@/composables/useSelectableList'
-import SkillUploadDialog from '../SkillUploadDialog.vue'
-import MarkdownRenderer from '../../common/MarkdownRenderer.vue'
-
-const props = defineProps({
-  selected: {
-    type: Array,
-    default: () => [],
-  },
-})
-
-const emit = defineEmits({
-  'update:selected': (val) => Array.isArray(val),
-  'dialog-visibility-change': (val) => typeof val === 'boolean',
-})
+import { Delete, View, Refresh, Upload } from '@element-plus/icons-vue'
+import { useToolsStore } from '../../../stores/tools'
+import { toolsAPI } from '../../../api/tools'
+import { extractErrorMessage } from '../../../utils/apiErrorHandler'
 
 const toolsStore = useToolsStore()
-/** 父容器（popover 拥有者）注入的 popover 锁包裹函数：异步操作期间锁定 popover 不关闭 */
-const withPopoverLock = inject('toolSelectorWithPopoverLock')
+const emit = defineEmits(['dialog-visibility-change'])
 
-// ── 数据（从 store 读取） ──
-const skills = computed(() => toolsStore.skills)
-const skillPackages = computed(() => toolsStore.skillPackages)
+const l1Skills = computed(() => toolsStore.l1Skills)
+const skillWarnings = computed(() => toolsStore.skillWarnings)
 const skillLoading = computed(() => toolsStore.skillLoading)
 const systemSkills = computed(() => toolsStore.systemSkills)
 const userSkills = computed(() => toolsStore.userSkills)
 
+const showUpload = ref(false)
+const previewVisible = ref(false)
+const previewTitle = ref('')
+const previewContent = ref('')
+const uploadFile = ref(null)
+const uploading = ref(false)
+
 const fetchSkills = (force = false) => toolsStore.loadSkills(force)
-const fetchSkillPackages = (force = false) => toolsStore.loadSkillPackages(force)
+fetchSkills()
 
-// ── 对话框 ──
-const showSkillUploadDialog = ref(false)
-const editingSkill = ref(null)
+watch([showUpload, previewVisible], ([a, b]) => emit('dialog-visibility-change', a || b))
 
-// ── Skill 预览 ──
-const skillPreviewVisible = ref(false)
-const skillPreviewTitle = ref('')
-const skillPreviewContent = ref('')
-
-// 上报对话框可见性（上传 + 预览），父容器据此锁定 popover
-watch([showSkillUploadDialog, skillPreviewVisible], ([a, b]) => {
-  emit('dialog-visibility-change', a || b)
-})
-
-/** 供父容器 header「上传/添加」按钮调用：以新增模式打开上传对话框 */
-const openUploadDialog = () => {
-  editingSkill.value = null
-  showSkillUploadDialog.value = true
+function openUploadDialog() {
+  uploadFile.value = null
+  showUpload.value = true
 }
 defineExpose({ openUploadDialog })
 
-// ── 选择操作（状态机收敛到 useSelectableList；键形态差异经 getKey 注入） ──
-// 组0 = 技能（键 = skill.name 原值）；组1 = 技能包（键 = `skill_` 前缀包装）。
-// 多组间独立求键、独立 diff，与逐集合 diff 语义一致。
-const selectableGroups = computed(() => [skills.value, skillPackages.value])
-const selectableKey = (item, groupIndex) =>
-  groupIndex === 1 ? `skill_${item.name}` : item.name
-
-const { isSelected, toggle, selectAll, clear, deselect, autoSelectNew } = useSelectableList({
-  items: selectableGroups,
-  getKey: selectableKey,
-  selected: () => props.selected,
-  emit,
-})
-
-const isSkillSelected = isSelected
-const toggleSkill = toggle
-const isSkillPackageSelected = (name) => isSelected(`skill_${name}`)
-const toggleSkillPackage = (name) => toggle(`skill_${name}`)
-const selectAllSkills = selectAll
-const clearSkills = clear
-
-const handleDeleteSkill = (skill) => withPopoverLock(async () => {
+async function submitUpload() {
+  if (!uploadFile.value) {
+    ElMessage.warning('请选择 ZIP 文件')
+    return
+  }
+  uploading.value = true
   try {
-    await ElMessageBox.confirm(
-      `确定删除技能 "${skill.name}" 吗？`,
-      '删除确认',
-      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
-    )
+    const form = new FormData()
+    form.append('file', uploadFile.value)
+    await toolsAPI.uploadSkill(form)
+    ElMessage.success('技能上传成功')
+    showUpload.value = false
+    await fetchSkills(true)
+  } catch (e) {
+    ElMessage.error('上传失败：' + extractErrorMessage(e))
+  } finally {
+    uploading.value = false
+  }
+}
+
+async function previewSkill(skill) {
+  try {
+    const res = await toolsAPI.getSkillDetail(skill.name)
+    previewTitle.value = `技能：${skill.name}`
+    previewContent.value = res.data?.data?.instructions || '无指令内容'
+    previewVisible.value = true
+  } catch (e) {
+    ElMessage.error('预览失败：' + extractErrorMessage(e))
+  }
+}
+
+async function deleteSkill(skill) {
+  try {
+    await ElMessageBox.confirm(`确定卸载技能 "${skill.name}"？`, '确认', { type: 'warning' })
   } catch { return }
   try {
-    await toolsAPI.deleteSkill({ name: skill.name })
-    ElMessage.success(`技能 "${skill.name}" 已删除`)
-    deselect(skill.name)
-    toolsStore.invalidateSkills()
-    fetchSkills()
+    await toolsAPI.deleteSkill(skill.name)
+    ElMessage.success(`技能 "${skill.name}" 已卸载`)
+    await fetchSkills(true)
   } catch (e) {
-    ElMessage.error('删除失败: ' + extractErrorMessage(e))
+    ElMessage.error('卸载失败：' + extractErrorMessage(e))
   }
-})
-
-// ── Skill Packages 操作 ──
-const deleteSkillPackage = (name) => withPopoverLock(async () => {
-  try {
-    await ElMessageBox.confirm(`确定删除技能包 "${name}"？`, '确认删除', { type: 'warning' })
-    await toolsAPI.deleteSkillPackage({ name })
-    ElMessage.success(`技能包 "${name}" 已删除`)
-    deselect(`skill_${name}`)
-    fetchSkillPackages(true)
-  } catch (e) {
-    if (e !== 'cancel') {
-      ElMessage.error('删除失败: ' + extractErrorMessage(e))
-    }
-  }
-})
-
-const viewSkillPackageDetail = async (name) => {
-  try {
-    const res = await toolsAPI.getSkillPackageDetail({ name })
-    const instructions = res.data?.data?.instructions || '无指令内容'
-    skillPreviewTitle.value = `技能包: ${name}`
-    skillPreviewContent.value = instructions
-    skillPreviewVisible.value = true
-  } catch (e) {
-    ElMessage.error('获取详情失败: ' + extractErrorMessage(e))
-  }
-}
-
-const handleEditSkill = (skill) => {
-  editingSkill.value = { ...skill }
-  showSkillUploadDialog.value = true
-}
-
-const handleSkillCreateSuccess = async () => {
-  showSkillUploadDialog.value = false
-  editingSkill.value = null
-  const oldGroups = [skills.value, skillPackages.value]
-  toolsStore.invalidateSkills()
-  await fetchSkills(true)
-  await fetchSkillPackages(true)
-  autoSelectNew([skills.value, skillPackages.value], oldGroups)
 }
 </script>
 
 <template>
-  <div class="tab-batch-actions">
-    <el-button size="small" link type="primary" @click="selectAllSkills">全选</el-button>
-    <el-button size="small" link type="info" @click="clearSkills">清空</el-button>
-  </div>
+  <div>
+    <div class="skill-hint">技能来自文件系统，默认全部可用，无需勾选。模型会在匹配场景时自动调用。</div>
 
-  <div v-if="skillLoading" class="tool-loading">
-    <el-icon class="is-loading"><Refresh /></el-icon> 加载中...
-  </div>
-  <div v-else-if="skills.length === 0 && skillPackages.length === 0" class="tool-empty">暂无技能</div>
-  <div v-else class="tool-list">
-    <div v-if="skillPackages.length > 0" class="tool-group">
-      <div class="tool-group-label">技能包</div>
-      <div
-        v-for="pkg in skillPackages"
-        :key="pkg.name"
-        :class="['tool-item', { selected: isSkillPackageSelected(pkg.name) }]"
-      >
-        <div class="tool-info">
-          <span class="tool-name">
-            {{ pkg.name }}
-            <el-tag v-if="pkg.source === 'system'" size="small" type="info">系统</el-tag>
-            <el-tooltip content="元数据常驻提示，对话中由 agent 按需激活读取完整指令" placement="top">
-              <el-tag size="small" effect="plain">按需激活</el-tag>
-            </el-tooltip>
-          </span>
-          <span v-if="pkg.description" class="tool-desc">{{ pkg.description }}</span>
+    <div v-if="skillWarnings.length > 0" class="skill-warnings">
+      <div class="warnings-title">以下技能不可用：</div>
+      <div v-for="(warning, idx) in skillWarnings" :key="idx" class="warning-item">{{ warning }}</div>
+    </div>
+
+    <div v-if="skillLoading" class="tool-loading">
+      <el-icon class="is-loading"><Refresh /></el-icon> 加载中...
+    </div>
+    <div v-else-if="l1Skills.length === 0 && skillWarnings.length === 0" class="tool-empty">暂无可用技能</div>
+    <div v-else class="tool-list">
+      <div v-if="systemSkills.length > 0" class="tool-group">
+        <div class="tool-group-label">系统技能</div>
+        <div v-for="skill in systemSkills" :key="skill.name" class="tool-item">
+          <div class="tool-info">
+            <span class="tool-name">{{ skill.name }}</span>
+            <span v-if="skill.description" class="tool-desc">{{ skill.description }}</span>
+          </div>
+          <div class="tool-actions">
+            <el-button size="small" circle text title="预览" @click.stop="previewSkill(skill)">
+              <el-icon><View /></el-icon>
+            </el-button>
+          </div>
         </div>
-        <div class="tool-actions">
-          <el-button size="small" circle text title="查看详情" @click.stop="viewSkillPackageDetail(pkg.name)">
-            <el-icon><View /></el-icon>
-          </el-button>
-          <el-button
-            v-if="pkg.source !== 'system'"
-            size="small"
-            circle
-            text
-            type="danger"
-            title="删除"
-            @click.stop="deleteSkillPackage(pkg.name)"
-          >
-            <el-icon><Delete /></el-icon>
-          </el-button>
-          <el-checkbox
-            :model-value="isSkillPackageSelected(pkg.name)"
-            @change="toggleSkillPackage(pkg.name)"
-          />
+      </div>
+
+      <div v-if="userSkills.length > 0" class="tool-group">
+        <div class="tool-group-label">用户技能</div>
+        <div v-for="skill in userSkills" :key="skill.name" class="tool-item">
+          <div class="tool-info">
+            <span class="tool-name">{{ skill.name }}</span>
+            <span v-if="skill.description" class="tool-desc">{{ skill.description }}</span>
+          </div>
+          <div class="tool-actions">
+            <el-button size="small" circle text title="预览" @click.stop="previewSkill(skill)">
+              <el-icon><View /></el-icon>
+            </el-button>
+            <el-button size="small" circle text type="danger" title="卸载" @click.stop="deleteSkill(skill)">
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div v-if="systemSkills.length > 0" class="tool-group">
-      <div class="tool-group-label">系统预置</div>
-      <div
-        v-for="skill in systemSkills"
-        :key="skill.name"
-        :class="['tool-item', { selected: isSkillSelected(skill.name) }]"
+    <el-dialog v-model="showUpload" title="上传技能包（ZIP）" width="480px" append-to-body>
+      <div class="upload-hint">ZIP 内需包含 &lt;name&gt;/SKILL.md，支持 references/、scripts/、assets/ 附属目录。上传后落到你的用户技能目录，立即可用。</div>
+      <el-upload
+        :auto-upload="false"
+        :limit="1"
+        accept=".zip"
+        :on-change="(file) => { uploadFile = file.raw }"
       >
-        <div class="tool-info">
-          <span class="tool-name">
-            {{ skill.name.replace(/^skill_/, '') }}
-            <el-tag v-if="skill.mode === 'pipeline'" size="small" type="primary" effect="plain">管线</el-tag>
-          </span>
-          <span v-if="skill.description" class="tool-desc">{{ skill.description }}</span>
-        </div>
-        <div class="tool-actions">
-          <el-checkbox
-            :model-value="isSkillSelected(skill.name)"
-            @change="toggleSkill(skill.name)"
-          />
-        </div>
-      </div>
-    </div>
+        <el-button type="primary" :icon="Upload">选择 ZIP 文件</el-button>
+      </el-upload>
+      <template #footer>
+        <el-button @click="showUpload = false">取消</el-button>
+        <el-button type="primary" :loading="uploading" @click="submitUpload">上传</el-button>
+      </template>
+    </el-dialog>
 
-    <div v-if="userSkills.length > 0" class="tool-group">
-      <div class="tool-group-label">自定义</div>
-      <div
-        v-for="skill in userSkills"
-        :key="skill.name"
-        :class="['tool-item', { selected: isSkillSelected(skill.name) }]"
-      >
-        <div class="tool-info">
-          <span class="tool-name">
-            {{ skill.name.replace(/^skill_/, '') }}
-            <span class="tool-tag-custom">自定义</span>
-            <el-tag v-if="skill.mode === 'pipeline'" size="small" type="primary" effect="plain">管线</el-tag>
-          </span>
-          <span v-if="skill.description" class="tool-desc">{{ skill.description }}</span>
-        </div>
-        <div class="tool-actions">
-          <el-button
-            :icon="Edit"
-            size="small"
-            circle
-            text
-            type="primary"
-            title="编辑"
-            @click.stop="handleEditSkill(skill)"
-          />
-          <el-button
-            :icon="Delete"
-            size="small"
-            circle
-            text
-            type="danger"
-            title="删除"
-            @click.stop="handleDeleteSkill(skill)"
-          />
-          <el-checkbox
-            :model-value="isSkillSelected(skill.name)"
-            @change="toggleSkill(skill.name)"
-          />
-        </div>
-      </div>
-    </div>
+    <el-dialog v-model="previewVisible" :title="previewTitle" width="640px" append-to-body>
+      <pre class="preview-body">{{ previewContent }}</pre>
+    </el-dialog>
   </div>
-
-  <SkillUploadDialog
-    v-model="showSkillUploadDialog"
-    :editing-skill="editingSkill"
-    @success="handleSkillCreateSuccess"
-  />
-  <el-dialog
-    v-model="skillPreviewVisible"
-    :title="skillPreviewTitle"
-    width="640px"
-    :close-on-click-modal="true"
-    append-to-body
-  >
-    <MarkdownRenderer :content="skillPreviewContent" />
-  </el-dialog>
 </template>
+
+<style scoped>
+.skill-hint {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-radius: 6px;
+}
+
+.skill-warnings {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  border-radius: 6px;
+}
+
+.warnings-title { font-weight: 600; margin-bottom: 4px; }
+.warning-item { word-break: break-word; }
+
+.tool-list { max-height: 340px; overflow-y: auto; }
+.tool-group + .tool-group { margin-top: 12px; }
+.tool-group-label { padding: 4px 0; font-size: 12px; color: var(--muted-foreground); }
+.tool-item { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 6px; }
+.tool-item:hover { background: var(--accent); }
+.tool-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.tool-name { font-size: 13px; font-weight: 600; }
+.tool-desc { font-size: 12px; color: var(--muted-foreground); white-space: normal; word-break: break-word; }
+.tool-actions { display: flex; gap: 2px; }
+.tool-loading, .tool-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--muted-foreground); }
+.upload-hint { font-size: 12px; color: var(--muted-foreground); margin-bottom: 12px; }
+.preview-body { max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+</style>

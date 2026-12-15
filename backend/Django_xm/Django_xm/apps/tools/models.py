@@ -179,77 +179,25 @@ class McpServerConfig(UserToolResource):
         return config
 
 
-class SkillConfig(UserToolResource):
-    """用户自定义 Skill 配置模型"""
+class SkillInvocation(models.Model):
+    """技能调用统计（B4）：description 预算按使用频率裁剪的数据源。"""
 
-    class Mode(models.TextChoices):
-        PIPELINE = "pipeline", "管线模式"
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="skill_invocations",
+        verbose_name="所属用户",
+    )
+    skill_name = models.CharField(max_length=64, db_index=True, verbose_name="技能名")
+    count = models.PositiveIntegerField(default=0, verbose_name="调用次数")
+    last_invoked_at = models.DateTimeField(auto_now=True, verbose_name="最近调用时间")
 
-    mode = models.CharField(
-        max_length=20,
-        choices=Mode.choices,
-        default=Mode.PIPELINE,
-        verbose_name="执行模式",
-    )
-    type = models.CharField(max_length=20, default="pipeline", verbose_name="类型")
-    steps = models.JSONField(
-        verbose_name="执行步骤",
-        help_text="SkillStep 列表，每项包含 tool_name, args_template, condition",
-        default=list,
-    )
-    version = models.CharField(
-        max_length=20,
-        default="1.0.0",
-        verbose_name="版本号",
-    )
-
-    class Meta(UserToolResource.Meta):
-        db_table = "tools_skill_config"
-        verbose_name = "工具管道"
-        verbose_name_plural = "工具管道"
-        unique_together = [("user", "name")]
+    class Meta:
+        db_table = "tools_skill_invocation"
+        unique_together = [("user", "skill_name")]
+        ordering = ["-count", "-last_invoked_at"]
+        verbose_name = "技能调用统计"
+        verbose_name_plural = "技能调用统计"
 
     def __str__(self):
-        return f"{self.name} ({self.user.username})"
-
-    def to_skill_definition(self):
-        """转换为 SkillSpec 对象"""
-        from Django_xm.apps.tools.skills.registry import SkillSpec, SkillStep
-
-        skill_steps = []
-        for step_data in self.steps:
-            if isinstance(step_data, dict):
-                skill_steps.append(
-                    SkillStep(
-                        tool_name=step_data.get("tool_name", ""),
-                        args_template=step_data.get("args_template", {}),
-                        condition=step_data.get("condition"),
-                        resource_path=step_data.get("resource_path"),
-                    )
-                )
-        return SkillSpec(
-            name=self.name,
-            description=self.description or "",
-            steps=skill_steps,
-            version=self.version,
-            source=self.source,
-        )
-
-
-class SkillPackage(UserToolResource):
-    """Agent Skills 规范的 Skill 包模型"""
-
-    version = models.CharField(max_length=20, default="1.0.0", verbose_name="版本号")
-    license = models.CharField(max_length=200, blank=True, default="", verbose_name="许可证")
-    compatibility = models.CharField(max_length=500, blank=True, default="", verbose_name="兼容性要求")
-    metadata_json = models.JSONField(default=dict, blank=True, verbose_name="元数据")
-    skill_dir = models.CharField(max_length=500, verbose_name="Skill 包文件系统路径")
-
-    class Meta(UserToolResource.Meta):
-        db_table = "tools_skill_package"
-        verbose_name = "Skill 技能包"
-        verbose_name_plural = "Skill 技能包"
-        unique_together = [("user", "name")]
-
-    def __str__(self):
-        return f"{self.name} ({self.user.username}, {self.source})"
+        return f"{self.skill_name} ({self.user.username}): {self.count}"

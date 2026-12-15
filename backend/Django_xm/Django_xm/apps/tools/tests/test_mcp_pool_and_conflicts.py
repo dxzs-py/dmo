@@ -129,7 +129,6 @@ class McpToolNameConflictTests(SimpleTestCase):
                 return_value=mcp_tools,
             ),
             patch("Django_xm.apps.tools.get_all_tools", return_value=[]),
-            patch("Django_xm.apps.tools.SkillRegistryService.get_presets", return_value=[]),
             patch(
                 "Django_xm.apps.tools.SkillProvider.get_skill_tools",
                 new_callable=AsyncMock,
@@ -157,7 +156,6 @@ class McpToolNameConflictTests(SimpleTestCase):
                 return_value=mcp_tools,
             ),
             patch("Django_xm.apps.tools.get_all_tools", return_value=[builtin]),
-            patch("Django_xm.apps.tools.SkillRegistryService.get_presets", return_value=[]),
             patch(
                 "Django_xm.apps.tools.SkillProvider.get_skill_tools",
                 new_callable=AsyncMock,

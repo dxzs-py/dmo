@@ -87,6 +87,27 @@ class UsageTracker:
         """获取总 token 数"""
         return self.usage.input_tokens + self.usage.output_tokens + self.usage.reasoning_tokens
 
+    def set_context_window(self, window: int | None) -> None:
+        """运行时重钳制上下文窗口（模型降级后按实际模型天花板收紧）。
+
+        压缩/预算链路保持主模型窗口不变（保守，不超限）；本方法只影响
+        usage 统计的 percentage 分母，避免降级到小窗口模型后百分比虚低。
+        """
+        if window and window > 0:
+            self._context_window = int(window)
+
+    def clamp_context_window_to_model(self, model_name: str) -> None:
+        """按实际执行模型的 admin 天花板收紧窗口：min(当前窗口, ceiling)。
+
+        仅在发生降级时由 sync_usage_tracker_model 调用；未设置会话窗口或
+        未知模型时不改动（ceiling 查表自带默认兜底，不会返回 0）。
+        """
+        if not model_name or not self._context_window:
+            return
+        ceiling = TokenEstimator.get_model_ceiling(model_name)
+        if ceiling and ceiling > 0:
+            self._context_window = min(int(self._context_window), ceiling)
+
     def get_max_tokens(self) -> int:
         """上下文窗口：会话级值优先，未传时退回 TokenEstimator 查表。"""
         if self._context_window:

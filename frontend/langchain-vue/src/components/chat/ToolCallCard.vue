@@ -56,8 +56,8 @@ const props = defineProps({
 
 const emit = defineEmits(['approve', 'reject'])
 
-// 判断是否为 Skill 调用
-const isSkillCall = computed(() => props.toolName.startsWith('skill_'))
+// 判断是否为 Skill 调用（invoke_skill / read_skill_resource）
+const isSkillCall = computed(() => ['invoke_skill', 'read_skill_resource'].includes(props.toolName))
 
 // 默认折叠为单行摘要（对标 Claude Code / Cursor）：
 // 审批中（waiting）与运行中（running）工具展开，其余状态折叠。
@@ -101,9 +101,8 @@ watch(hasActiveApproval, (active) => {
   }
 })
 
-// Skill 模式标签（Task 10 对齐：后端 SkillSpec.mode 仅剩 pipeline，
-// advisor/hybrid 已随迁移 0009 归一化删除，前端同步移除相关分支）
-const skillModeLabel = computed(() => (isSkillCall.value ? '管线' : ''))
+// 技能工具固定标签（技能为文件系统指令，无 pipeline 模式概念）
+const skillModeLabel = computed(() => (isSkillCall.value ? '技能' : ''))
 
 const statusIcon = computed(() => {
   switch (props.status) {
@@ -432,8 +431,7 @@ const summaryLine = computed(() =>
           <div class="section-title">输入参数</div>
           <pre :class="inputContentClass">{{ inputDisplay.formatted }}</pre>
         </div>
-        <!-- Skill 输出（Task 10：advisor/hybrid 模式已删除，统一走通用输出渲染）：
-             仅终态展示（防止审批阶段提前渲染 result 字段） -->
+        <!-- Skill 输出：仅终态展示（防止审批阶段提前渲染 result 字段） -->
         <div v-if="shouldShowOutput" class="tool-call-section">
           <div class="section-title">输出结果</div>
           <pre v-if="outputDisplay.displayMode !== 'skip'" :class="outputContentClass">{{ outputDisplay.formatted }}</pre>

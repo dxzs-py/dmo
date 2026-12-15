@@ -148,7 +148,6 @@ class TestDomainMethodPlacement(unittest.TestCase):
         "_inject_research_resume_baseline",
         "_load_research_resume_baseline",
         "_build_agent",
-        "_load_skill_dirs",
     )
     # 多态钩子：基类声明（NotImplementedError），两子类各自实现
     DOMAIN_HOOKS = (
@@ -180,7 +179,7 @@ class TestDomainMethodPlacement(unittest.TestCase):
 
 
 class TestAgentAssemblyDelegation(unittest.TestCase):
-    """Agent 物料装配下移：_build_agent/_load_skill_dirs 薄委托 agent_assembly。"""
+    """Agent 物料装配下移：_build_agent 薄委托 agent_assembly。"""
 
     def test_inherit_parent_files_removed_from_executor(self):
         """_inherit_parent_files 已随装配主体下移（executor 不再持有副本）。"""
@@ -200,13 +199,6 @@ class TestAgentAssemblyDelegation(unittest.TestCase):
             )
 
         asyncio.run(_case())
-
-    def test_load_skill_dirs_delegates_to_assembly(self):
-        ex = _make_executor(user_id=7)
-        with mock.patch(f"{_ASSEMBLY}.load_skill_dirs", return_value=["/dir"]) as load:
-            dirs = ex._load_skill_dirs(["pkg_a"])
-        self.assertEqual(dirs, ["/dir"])
-        load.assert_called_once_with(["pkg_a"], user_id=7)
 
 
 if __name__ == "__main__":

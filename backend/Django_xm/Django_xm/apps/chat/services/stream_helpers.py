@@ -90,6 +90,18 @@ def sync_usage_tracker_model(usage_tracker, fallback_info: Any) -> None:
     actual_model = str(fallback_info.get("actual_model") or "").strip()
     if actual_model:
         usage_tracker.model_id = actual_model
+        # 降级窗口：优先用 start 信令按设置页全局 fallback_chat_model 预先
+        # 预算的值；未预算时（如未配置全局降级模型、兜底候选）再按实际模型
+        # 天花板动态收紧。压缩/预算链路保持主模型窗口不变。
+        budgeted = getattr(usage_tracker, "fallback_context_window", None)
+        if budgeted:
+            set_window = getattr(usage_tracker, "set_context_window", None)
+            if set_window:
+                set_window(budgeted)
+        else:
+            clamp = getattr(usage_tracker, "clamp_context_window_to_model", None)
+            if clamp:
+                clamp(actual_model)
 
 
 def update_usage_and_tokens(cb, usage_tracker, token_detail_tracker=None):

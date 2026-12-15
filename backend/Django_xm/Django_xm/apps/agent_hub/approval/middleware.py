@@ -55,6 +55,18 @@ from .step_gate import resolve_tool_policy
 logger = logging.getLogger(__name__)
 
 
+def apply_skill_allowed_tools(
+    risk_level: RiskLevel, tool_name: str, skill_allowed_tools: list[str] | tuple[str, ...]
+) -> RiskLevel:
+    """skill allowed-tools 免审批降级（B3）。
+
+    仅 CONTROLLED 可降为 SAFE；HIGH 永不降级（安全底线）。
+    """
+    if tool_name in skill_allowed_tools and risk_level == RiskLevel.CONTROLLED:
+        return RiskLevel.SAFE
+    return risk_level
+
+
 class SyncApprovalNotSupportedError(RuntimeError):
     """同步执行路径不支持审批拦截（fail-closed 拒绝执行）。
 
@@ -873,6 +885,16 @@ class ApprovalMiddleware(AgentMiddleware):
 
             # 评估风险等级（携带 subagent_context 用于子 agent 加权）
             risk_level = policy.assess_risk(args, subagent_context=subagent_context)
+
+            # skill allowed-tools 免审批预授权（B3）：仅 CONTROLLED 可降级，HIGH 永不绕过
+            skill_allowed = configurable.get("_skill_allowed_tools") or ()
+            new_risk = apply_skill_allowed_tools(risk_level, tool_name, skill_allowed)
+            if new_risk != risk_level:
+                logger.info(
+                    f"[ApprovalMiddleware] skill allowed-tools 免审批: "
+                    f"tool={tool_name}, tc_id={tc_id}, {risk_level.value} -> {new_risk.value}"
+                )
+            risk_level = new_risk
 
             if _idempotency_failed and risk_level == RiskLevel.SAFE:
                 # 2.5 fail-closed：幂等机制失效时不可信任自动直通，

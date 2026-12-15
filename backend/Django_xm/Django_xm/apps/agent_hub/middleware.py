@@ -67,6 +67,9 @@ def build_middleware(config) -> list:
         enable_pii=config.enable_pii,
         enable_human_in_loop=config.enable_human_in_loop,
         thread_id=config.session_id,
+        # 会话级窗口透传：ContextManagementCapability 据此构造带 model_limit 的
+        # ContextManagerMiddleware，避免收敛点保底因幂等跳过而退回模型名查表值。
+        context_window=config.context_window,
     )
     if auto_middleware:
         existing_types = {type(m) for m in middleware_stack}

@@ -4,7 +4,7 @@
 中解耦——本模块只负责"造 agent"，不持有任何会话状态：
 - 知识库检索工具构建（build_kb_tool_for_research）；
 - MCP / 用户自选工具三分类加载（capabilities registry → tools 服务降级）；
-- Skills 包目录加载（SkillAdapter，同步 ORM 须经 sync_to_async 调用）；
+- 技能工具（invoke_skill/read_skill_resource）经统一工具服务装配，与 chat 同源；
 - 续研上下文文案模板与父任务文件继承（inherit_parent_files）；
 - 工具去重合并、AgentConfig 组装 + 异步 Checkpointer 注入 + agent_hub 构建。
 
@@ -21,22 +21,6 @@ import logging
 from asgiref.sync import sync_to_async
 
 logger = logging.getLogger(__name__)
-
-
-def load_skill_dirs(selected_skill_names: list[str], *, user_id: int | None = None) -> list[str]:
-    """加载选中 Skill 包的目录列表（同步 ORM，须经 sync_to_async 调用）。
-
-    Args:
-        selected_skill_names: 已剥离 skill_ 前缀的 Skill 包名列表
-        user_id: 所属用户（SkillAdapter 属主过滤依据）
-
-    Returns:
-        存在且有效的 skill_dir 列表（供 DeepAgent skills 参数）
-    """
-    from Django_xm.apps.tools.skills.adapter import SkillAdapter
-
-    adapter = SkillAdapter(user_id=user_id)
-    return adapter.to_deep_agent_skills(selected_skill_names=selected_skill_names)
 
 
 async def inherit_parent_files(continue_task_id: str, thread_id: str) -> None:
@@ -155,24 +139,8 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
         except Exception as e:
             logger.warning(f"[SessionExecutor] 加载额外工具失败: {e}")
 
-    # 3. Skills
-    skills = None
-    selected_skill_names = [
-        name.replace("skill_", "", 1)
-        for name in (params.get("selected_tools") or [])
-        if name.startswith("skill_")
-    ]
-    if selected_skill_names:
-        try:
-            # SkillAdapter 内部为同步 ORM 查询，必须经 sync_to_async 进入线程池
-            # （直调会抛 SynchronousOnlyOperation 导致 Skill 静默不加载）
-            skill_dirs = await sync_to_async(
-                load_skill_dirs, thread_sensitive=True
-            )(selected_skill_names, user_id=user_id)
-            if skill_dirs:
-                skills = skill_dirs
-        except Exception as e:
-            logger.warning(f"[SessionExecutor] 加载 Skill 目录失败: {e}")
+    # 3. 技能工具由步骤 2 的统一工具服务装配（invoke_skill/read_skill_resource），
+    #    与 chat 路径同源；不再构造 deepagents 原生 skills 目录参数。
 
     # 4. 续研上下文（continue_task_id）
     research_context = ""
@@ -259,7 +227,6 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
         system_prompt=system_prompt,
         user_id=user_id,
         session_id=thread_id,
-        skills=skills,
         debug=False,
         prompt_factory=get_deep_research_prompt,
         doc_analysis_prompt_suffix=DOC_ANALYSIS_PROMPT_SUFFIX,

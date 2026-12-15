@@ -219,7 +219,7 @@ class DeepBuilderVolatileWiringTests(SimpleTestCase):
             mock.patch.object(
                 DeepAgentBuilder,
                 "_resolve_deep_runtime",
-                return_value=("state", None, None, None),
+                return_value=("state", None, None),
             ),
             mock.patch.object(DeepAgentBuilder, "_create_deep_agent_wrapper", side_effect=fake_create_wrapper),
         ):

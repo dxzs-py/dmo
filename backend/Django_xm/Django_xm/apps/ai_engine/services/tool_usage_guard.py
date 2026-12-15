@@ -225,20 +225,13 @@ TOOL_FINGERPRINTS: list[ToolFingerprint] = [
         loop_strategy="payload_hash",
         description="顺序思考 - 同 thought_id 视为重复",
     ),
-    # Skill 工具：浏览器、知识图谱等
+    # Skill 单一元工具（B1 统一）：同 skill + args 视为重复激活
     ToolFingerprint(
-        tool_names=("skill_agent-browser",),
-        resource_extractor=lambda a: _f_str(a, "query"),
-        payload_extractor=lambda a: _f_str(a, "query") + _f_str(a, "mode"),
+        tool_names=("invoke_skill",),
+        resource_extractor=lambda a: _f_str(a, "skill"),
+        payload_extractor=lambda a: _f_str(a, "skill") + _f_str(a, "args"),
         loop_strategy="payload_hash",
-        description="浏览器技能 - 同 query 视为重复",
-    ),
-    ToolFingerprint(
-        tool_names=("skill_ontology",),
-        resource_extractor=lambda a: _f_str(a, "query"),
-        payload_extractor=lambda a: _f_str(a, "query") + _f_str(a, "mode"),
-        loop_strategy="payload_hash",
-        description="知识图谱技能 - 同 query 视为重复",
+        description="技能激活 - 同 skill+args 视为重复",
     ),
 ]
 

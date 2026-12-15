@@ -28,8 +28,6 @@ const activeTab = ref('langchain')
 // ── 各 Tab 数据（从 store 读取，用于 modelValue 拆分/聚合） ──
 const langchainTools = computed(() => toolsStore.langchainTools)
 const mcpServers = computed(() => toolsStore.mcpServers)
-const skills = computed(() => toolsStore.skills)
-const skillPackages = computed(() => toolsStore.skillPackages)
 
 const langchainLoading = computed(() => toolsStore.langchainLoading)
 const mcpLoading = computed(() => toolsStore.mcpLoading)
@@ -38,58 +36,44 @@ const skillLoading = computed(() => toolsStore.skillLoading)
 // ── 各 Tab 独立选择状态 ──
 const selectedLangChainTools = ref([])
 const selectedMcpServers = ref([])
-const selectedSkills = ref([])
 
-// ── 合并后的选中工具名（对外接口） ──
+// ── 合并后的选中工具名（对外接口）：技能是系统工具，默认全部可用，不进入选择 ──
 const mergedSelected = computed(() => [
   ...selectedLangChainTools.value,
   ...selectedMcpServers.value,
-  ...selectedSkills.value,
 ])
 
 function splitModelValue(val) {
   const safeVal = Array.isArray(val) ? val : []
-  const langchainNames = new Set(langchainTools.value.map(t => t.name))
   const mcpNames = new Set(mcpServers.value.map(s => s.name))
-  const skillNames = new Set([
-    ...skills.value.map(s => s.name),
-    ...skillPackages.value.map(p => `skill_${p.name}`),
-  ])
 
   const langchain = []
   const mcp = []
-  const skill = []
 
   for (const name of safeVal) {
-    if (name.startsWith('skill_') || skillNames.has(name)) {
-      skill.push(name)
-    } else if (mcpNames.has(name)) {
+    // 旧版技能选择残留（skill_ 前缀）已无装配语义，技能默认全部可用，直接忽略
+    if (name.startsWith('skill_')) continue
+    if (mcpNames.has(name)) {
       mcp.push(name)
-    } else if (langchainNames.has(name)) {
-      langchain.push(name)
     } else {
       langchain.push(name)
     }
   }
-  return { langchain, mcp, skill }
+  return { langchain, mcp }
 }
 
 watch(() => props.modelValue, (val) => {
-  const { langchain, mcp, skill } = splitModelValue(val)
+  const { langchain, mcp } = splitModelValue(val)
   selectedLangChainTools.value = langchain
   selectedMcpServers.value = mcp
-  selectedSkills.value = skill
 }, { immediate: true })
 
-watch([langchainTools, mcpServers, skills, skillPackages], () => {
-  const { langchain, mcp, skill } = splitModelValue(props.modelValue)
-  const lc = JSON.stringify(selectedLangChainTools.value)
-  const mc = JSON.stringify(selectedMcpServers.value)
-  const sc = JSON.stringify(selectedSkills.value)
-  if (JSON.stringify(langchain) !== lc || JSON.stringify(mcp) !== mc || JSON.stringify(skill) !== sc) {
+watch([langchainTools, mcpServers], () => {
+  const { langchain, mcp } = splitModelValue(props.modelValue)
+  if (JSON.stringify(langchain) !== JSON.stringify(selectedLangChainTools.value)
+    || JSON.stringify(mcp) !== JSON.stringify(selectedMcpServers.value)) {
     selectedLangChainTools.value = langchain
     selectedMcpServers.value = mcp
-    selectedSkills.value = skill
   }
 })
 
@@ -108,13 +92,12 @@ watch(mergedSelected, (val) => {
 const fetchLangchainTools = (force = false) => toolsStore.loadLangchainTools(force)
 const fetchMcpServers = (force = false) => toolsStore.loadMcpServers(force)
 const fetchSkills = (force = false) => toolsStore.loadSkills(force)
-const fetchSkillPackages = (force = false) => toolsStore.loadSkillPackages(force)
 
 // Tab 切换时按需加载数据
 watch(activeTab, (tab) => {
   if (tab === 'langchain') fetchLangchainTools()
   else if (tab === 'mcp') fetchMcpServers()
-  else if (tab === 'skill') { fetchSkills(); fetchSkillPackages() }
+  else if (tab === 'skill') fetchSkills()
 })
 
 // ── Tab 子组件引用（header「上传/添加」按钮按当前 tab 打开对应对话框） ──
@@ -137,7 +120,7 @@ const handleUpload = () => {
 const handleRefresh = () => {
   if (activeTab.value === 'langchain') fetchLangchainTools(true)
   else if (activeTab.value === 'mcp') fetchMcpServers(true)
-  else if (activeTab.value === 'skill') { fetchSkills(true); fetchSkillPackages(true) }
+  else if (activeTab.value === 'skill') fetchSkills(true)
 }
 
 const currentLoading = computed(() => {
@@ -149,7 +132,7 @@ const currentLoading = computed(() => {
 const handlePopoverShow = () => {
   if (activeTab.value === 'langchain') fetchLangchainTools()
   else if (activeTab.value === 'mcp') fetchMcpServers()
-  else if (activeTab.value === 'skill') { fetchSkills(); fetchSkillPackages() }
+  else if (activeTab.value === 'skill') fetchSkills()
 }
 
 // ── Popover 可见性控制 ──
@@ -186,7 +169,6 @@ watch([langchainDialogOpen, mcpDialogOpen, skillDialogOpen], ([a, b, c]) => {
   if (a || b || c) {
     popoverLocked.value = true
   } else {
-    // Dialog 全部关闭后延迟解锁
     setTimeout(() => { popoverLocked.value = false }, 200)
   }
 })
@@ -195,7 +177,6 @@ onMounted(() => {
   fetchLangchainTools()
   fetchMcpServers()
   fetchSkills()
-  fetchSkillPackages()
 })
 </script>
 
@@ -254,7 +235,7 @@ onMounted(() => {
         <span class="summary-text">
           已选 <strong>{{ mergedSelected.length }}</strong> 个工具
           <span class="summary-meta">
-            （LangChain {{ selectedLangChainTools.length }} · MCP {{ selectedMcpServers.length }} · Skill {{ selectedSkills.length }}）
+            （LangChain {{ selectedLangChainTools.length }} · MCP {{ selectedMcpServers.length }}；技能默认全部可用）
           </span>
         </span>
       </div>
@@ -296,8 +277,6 @@ onMounted(() => {
 
           <skill-list
             ref="skillListRef"
-            :selected="selectedSkills"
-            @update:selected="selectedSkills = $event"
             @dialog-visibility-change="skillDialogOpen = $event"
           />
         </el-tab-pane>

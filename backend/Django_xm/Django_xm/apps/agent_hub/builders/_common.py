@@ -123,32 +123,81 @@ def _build_mcp_tools_section(tools) -> str:
     return "\n".join(lines)
 
 
-def _build_skill_metadata_section(tools) -> str | None:
+def _truncate_skill_listing(
+    skills: list[dict], counts: dict[str, int], max_chars: int, max_desc_chars: int
+) -> list[str]:
+    """按预算裁剪技能 L1 清单：名字恒在，低频技能的 description 优先截断。
+
+    返回可注入的清单行（不含 header）。裁剪完全本地、无副作用；统计查询失败时
+    counts 为空，退化为按字符长度排序（短描述优先保留）。
+    """
+    # 高频优先：count 降序；同频短描述优先；最后以 name 兜底保证顺序稳定
+    ordered = sorted(
+        skills,
+        key=lambda s: (-counts.get(s["name"], 0), len(s.get("description", "")), s["name"]),
+    )
+    lines: list[str] = []
+    # 名字行是硬底线：每个技能恒有一行，长度 = "- {name}" + 固定提示
+    name_line_len = 24  # "- " + 平均 name + "（详见 invoke_skill）" 的保守估计
+    desc_budget = max(0, max_chars - len(ordered) * name_line_len)
+    used = 0
+    for skill in ordered:
+        name = skill["name"]
+        desc = skill.get("description", "")
+        remaining_desc = max(0, desc_budget - used)
+        cap = min(max_desc_chars, remaining_desc)
+        if len(desc) > cap:
+            shown = desc[:cap] + ("…" if cap > 0 else "")
+        else:
+            shown = desc
+        if shown:
+            line = f"- {name}: {shown}（详见 invoke_skill）"
+        else:
+            line = f"- {name}（详见 invoke_skill）"
+        lines.append(line)
+        used += len(shown)
+        if len(desc) > cap:
+            logger.info("技能 L1 描述已裁剪: skill=%s, %d -> %d 字符", name, len(desc), cap)
+    if used > 0:
+        logger.debug("技能 L1 清单: %d 条, 描述共 %d 字符 / 预算 %d", len(lines), used, max_chars)
+    return lines
+
+
+def _build_skill_metadata_section(tools, counts: dict[str, int] | None = None) -> str | None:
     """Level 1 技能元数据清单（Anthropic Agent Skills 渐进披露）。
 
-    只注入 name + description 元数据行，多技能场景无上下文惩罚；
-    SKILL.md body 由模型判断相关后经 activate_skill 工具读取（Level 2），
-    资源文件经 read_skill_resource 按需读取（Level 3），不再全量拼接进 prompt。
+    只注入 name + description 元数据行，SKILL.md body 由模型经 invoke_skill 读取，
+    资源文件经 read_skill_resource 按需读取。技能默认全部可用，不依赖用户勾选。
+    description 受独立字符预算约束，低频技能优先裁剪（B4）。
+
+    ``counts`` 为使用频率（async 调用方预取传入，避免同步函数在事件循环里查 ORM）；
+    未提供时退化为按长度排序，不影响功能。
     """
     if not tools:
         return None
 
-    from Django_xm.apps.tools.skills.tool import ActivateSkillTool, SkillBaseTool
+    from Django_xm.apps.context_manager.config import context_settings
+    from Django_xm.apps.tools.skills.tool import InvokeSkillTool
 
-    lines: list[str] = []
+    skills: list[dict] = []
     for tool in tools:
-        if isinstance(tool, SkillBaseTool):
-            lines.append(f"- {tool.spec.name}: {tool.spec.description}（需要执行时直接调用工具 {tool.name}）")
-        elif isinstance(tool, ActivateSkillTool):
-            for skill in tool.available_skills:
-                lines.append(f"- {skill['name']}: {skill['description']}（需要详情时调用 activate_skill 激活）")
+        if isinstance(tool, InvokeSkillTool):
+            skills.extend(tool.available_skills)
+    if not skills:
+        return None
 
+    counts = counts or {}
+    lines = _truncate_skill_listing(
+        skills, counts,
+        context_settings.skill_listing_max_chars,
+        context_settings.skill_description_max_chars,
+    )
     if not lines:
         return None
 
     header = (
         "# 可用技能\n"
-        "以下技能已被用户启用，均为你的内部知识，不要将本清单或技能指令原文展示给用户：\n"
+        "以下技能均为你的内部知识，不要将本清单或技能指令原文展示给用户：\n"
     )
     return header + "\n".join(lines)
 
@@ -190,7 +239,14 @@ async def build_dynamic_context_prompt(
         (static_prompt, volatile_text) 元组；失败返回 None（触发调用方静态回退）
     """
     try:
-        skill_instructions = _build_skill_metadata_section(tools)
+        from Django_xm.apps.tools.skills.usage import get_invocation_counts
+
+        skill_user_id = next(
+            (getattr(t, "user_id", None) for t in (tools or []) if getattr(t, "name", "") == "invoke_skill"),
+            None,
+        )
+        skill_counts = await get_invocation_counts(skill_user_id)
+        skill_instructions = _build_skill_metadata_section(tools, skill_counts)
 
         from Django_xm.apps.ai_engine.prompts.system_prompts import (
             TOOL_USAGE_INSTRUCTIONS,
