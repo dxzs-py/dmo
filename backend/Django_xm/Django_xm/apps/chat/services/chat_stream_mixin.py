@@ -295,7 +295,7 @@ class AgentStreamMixin:
         degraded_agent_holder: dict[str, Any] = {}
         if tools and degraded_tools_preview and len(degraded_tools_preview) < len(tools):
             try:
-                deg_agent, deg_config, _, _ = await asyncio.wait_for(
+                deg_agent, deg_config, _ = await asyncio.wait_for(
                     self._create_agent_with_memory(
                         data,
                         prompt_mode=data["mode"],
@@ -477,7 +477,9 @@ class AgentStreamMixin:
             config["configurable"]["use_web_search"] = bool(
                 data.get("use_web_search", False)
             )
-            config["configurable"]["use_mcp"] = data.get("use_mcp", False)
+            config["configurable"]["use_mcp"] = bool(data.get("use_mcp", False)) or bool(
+                data.get("selected_mcp_servers")
+            )
 
     async def _finalize_stream_or_skip(
         self,

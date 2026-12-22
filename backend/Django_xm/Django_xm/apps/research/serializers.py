@@ -19,8 +19,8 @@ class ResearchStartSerializer(serializers.Serializer):
     thread_id = serializers.CharField(required=False, allow_null=True, help_text="自定义线程 ID（可选）")
     task_id = serializers.CharField(required=False, allow_null=True, help_text="任务 ID（已废弃，使用 thread_id）")
     research_depth = serializers.CharField(default="standard", help_text="研究深度：basic / standard / comprehensive")
-    enable_web_search = serializers.BooleanField(default=True, required=False, help_text="是否启用网络搜索")
-    enable_doc_analysis = serializers.BooleanField(default=False, required=False, help_text="是否启用文档分析")
+    use_web_search = serializers.BooleanField(default=True, required=False, help_text="是否启用网络搜索")
+    use_doc_analysis = serializers.BooleanField(default=False, required=False, help_text="是否启用文档分析")
     enable_sandbox = serializers.BooleanField(
         default=False, required=False, help_text="是否启用沙箱执行（HIGH 级命令在容器内隔离）"
     )
@@ -68,7 +68,7 @@ class ResearchStartSerializer(serializers.Serializer):
         return value
 
     def validate(self, data):
-        if data.get("enable_doc_analysis") and not data.get("knowledge_base_ids"):
+        if data.get("use_doc_analysis") and not data.get("knowledge_base_ids"):
             raise serializers.ValidationError("启用文档分析时，必须选择至少一个知识库")
         return data
 
@@ -77,8 +77,8 @@ class ResearchContinueSerializer(serializers.Serializer):
     additional_query = serializers.CharField(
         required=False, allow_blank=True, help_text="补充说明（可选，追加到原研究主题后）"
     )
-    enable_web_search = serializers.BooleanField(default=True, required=False)
-    enable_doc_analysis = serializers.BooleanField(default=False, required=False)
+    use_web_search = serializers.BooleanField(default=True, required=False)
+    use_doc_analysis = serializers.BooleanField(default=False, required=False)
     enable_sandbox = serializers.BooleanField(default=False, required=False)
     knowledge_base_ids = serializers.ListField(
         child=serializers.CharField(),
@@ -129,8 +129,8 @@ class ResearchTaskSerializer(serializers.ModelSerializer):
             "query",
             "status",
             "final_report",
-            "enable_web_search",
-            "enable_doc_analysis",
+            "use_web_search",
+            "use_doc_analysis",
             "enable_sandbox",
             "knowledge_base_ids",
             "research_depth",

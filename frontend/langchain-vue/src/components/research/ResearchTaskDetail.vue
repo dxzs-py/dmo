@@ -34,13 +34,13 @@
       <el-descriptions-item label="创建时间">{{ formatDate(task.createdAt) }}</el-descriptions-item>
       <el-descriptions-item label="研究主题" :span="2">{{ task.query }}</el-descriptions-item>
       <el-descriptions-item label="网络搜索">
-        <el-tag :type="task.enableWebSearch ? 'success' : 'info'">
-          {{ task.enableWebSearch ? '已启用' : '未启用' }}
+        <el-tag :type="task.useWebSearch ? 'success' : 'info'">
+          {{ task.useWebSearch ? '已启用' : '未启用' }}
         </el-tag>
       </el-descriptions-item>
       <el-descriptions-item label="文档分析">
-        <el-tag :type="task.enableDocAnalysis ? 'success' : 'info'">
-          {{ task.enableDocAnalysis ? '已启用' : '未启用' }}
+        <el-tag :type="task.useDocAnalysis ? 'success' : 'info'">
+          {{ task.useDocAnalysis ? '已启用' : '未启用' }}
         </el-tag>
       </el-descriptions-item>
       <el-descriptions-item label="来源">
@@ -51,7 +51,7 @@
         <el-tag v-else type="info">独立研究</el-tag>
       </el-descriptions-item>
       <el-descriptions-item
-        v-if="task.enableDocAnalysis && task.knowledgeBaseIds && task.knowledgeBaseIds.length"
+        v-if="task.useDocAnalysis && task.knowledgeBaseIds && task.knowledgeBaseIds.length"
         label="关联知识库"
         :span="2"
       >

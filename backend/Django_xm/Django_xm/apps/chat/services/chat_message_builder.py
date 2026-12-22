@@ -14,6 +14,8 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from langchain_core.messages import HumanMessage
 
+from Django_xm.common.input_sanitizer import sanitize_user_input
+
 from ..utils import convert_chat_history
 
 logger = logging.getLogger(__name__)
@@ -61,26 +63,28 @@ class ChatMessageBuilder:
         hint = data.get("_attachment_hint", "")
         if preloaded_type == "multimodal":
             content = data.get("_preloaded_attachment_content", data["message"])
-            return HumanMessage(content=self._inject_hint(content, hint))
+            return HumanMessage(content=self._inject_hint(sanitize_user_input(content), hint))
         if preloaded_type == "text":
-            content = self._inject_hint(data["message"], hint)
-            return HumanMessage(content=content)
+            content = sanitize_user_input(data["message"])
+            return HumanMessage(content=self._inject_hint(content, hint))
 
         user_content = await self.abuild_user_content(data)
-        return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
+        content = sanitize_user_input(user_content["content"])
+        return HumanMessage(content=self._inject_hint(content, user_content.get("hint", "")))
 
     def create_human_message(self, data: dict[str, Any]) -> HumanMessage:
         preloaded_type = data.get("_preloaded_attachment_type")
         hint = data.get("_attachment_hint", "")
         if preloaded_type == "multimodal":
             content = data.get("_preloaded_attachment_content", data["message"])
-            return HumanMessage(content=self._inject_hint(content, hint))
+            return HumanMessage(content=self._inject_hint(sanitize_user_input(content), hint))
         if preloaded_type == "text":
-            content = self._inject_hint(data["message"], hint)
-            return HumanMessage(content=content)
+            content = sanitize_user_input(data["message"])
+            return HumanMessage(content=self._inject_hint(content, hint))
 
         user_content = self.build_user_content(data)
-        return HumanMessage(content=self._inject_hint(user_content["content"], user_content.get("hint", "")))
+        content = sanitize_user_input(user_content["content"])
+        return HumanMessage(content=self._inject_hint(content, user_content.get("hint", "")))
 
     @staticmethod
     def convert_chat_history(chat_history: list[dict[str, Any]]) -> list:

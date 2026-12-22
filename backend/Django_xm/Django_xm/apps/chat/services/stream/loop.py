@@ -182,6 +182,33 @@ def _evaluate_tool_usage_guard(
     return events, False
 
 
+def extract_degradation_events(mode_data: Any) -> list[dict]:
+    """从 updates 事件中提取治理信号（压缩等），转为 degradation 事件。
+
+    LangGraph updates 的形状是 ``{节点名: {更新字段}}``，中间件写入的
+    ``degradation_signals`` 嵌在节点 dict 内；同时兼容顶层直接携带的形式。
+    本函数纯函数，供 stream loop 与测试共用。
+    """
+    if not isinstance(mode_data, dict):
+        return []
+
+    signal_lists: list = []
+    top_level = mode_data.get("degradation_signals")
+    if top_level:
+        signal_lists.append(top_level)
+    for node_value in mode_data.values():
+        if isinstance(node_value, dict) and node_value.get("degradation_signals"):
+            signal_lists.append(node_value["degradation_signals"])
+
+    events: list[dict] = []
+    for signals in signal_lists:
+        for signal in signals:
+            message = str(signal.get("message", "")) if isinstance(signal, dict) else str(signal)
+            if message:
+                events.append({"type": "degradation", "data": {"message": message}})
+    return events
+
+
 async def run_stream_loop(
     agent,
     graph_input: dict,
@@ -414,6 +441,11 @@ async def run_stream_loop(
 
     # updates 模式处理器（公共循环注入）
     async def _handle_updates(mode_data, resume_values, suspend_box, control):
+        # 压缩等治理信号：中间件写入 state 后经 updates 事件送达此处，
+        # 直接产出 degradation 事件（本处理器的 yield 会进入外层事件流广播）。
+        for event in extract_degradation_events(mode_data):
+            yield event
+
         if interrupt_handler is not None:
             groups = await _collect_chat_approvals(mode_data, ctx, data)
             if groups:

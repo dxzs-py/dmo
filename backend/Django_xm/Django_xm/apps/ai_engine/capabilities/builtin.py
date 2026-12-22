@@ -89,7 +89,7 @@ class ToolInjectionCapability(AgentCapability):
             from Django_xm.apps.tools import TOOL_TIER_STANDARD, get_tools_for_request_async
 
             tools = await get_tools_for_request_async(
-                use_tools=tool_config.get("use_tools", True),
+                use_tools=tool_config["use_tools"],
                 use_web_search=tool_config.get("use_web_search", False),
                 use_mcp=tool_config.get("use_mcp", False),
                 selected_mcp_servers=tool_config.get("selected_mcp_servers"),

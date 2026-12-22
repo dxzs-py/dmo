@@ -47,7 +47,9 @@ async def resolve_tools(config) -> list[BaseTool]:
         tools.append(retriever_tool)
         logger.info("AgentConfig.retriever 已接线为 knowledge_base_search")
 
-    if config.tools is not None and len(config.tools) > 0:
+    # tools=None 表示"未指定，由能力注册表决定"；tools=[] 表示"显式关闭工具"。
+    # 二者必须区分：空列表落进下方重建分支会让显式关闭失效（重新构建全套工具）。
+    if config.tools is not None:
         logger.info(f"使用显式工具集 ({len(config.tools)} 个)")
         tools.extend(config.tools)
         return tools

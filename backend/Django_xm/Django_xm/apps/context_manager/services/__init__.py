@@ -1,5 +1,4 @@
 from .attention_guide import AttentionGuide, SectionPriority
-from .circuit_breaker import CircuitBreakerState, ContextCircuitBreaker
 from .compression import ContextCompressionEngine
 from .context_builder import BuildMode, ContextBuilder, ContextSection, create_context_builder
 from .context_pruner import ContextPruner, PruneResult
@@ -15,9 +14,7 @@ __all__ = [
     "BudgetCheckResult",
     "BudgetTrimResult",
     "BuildMode",
-    "CircuitBreakerState",
     "ContextBuilder",
-    "ContextCircuitBreaker",
     "ContextCompressionEngine",
     "ContextKnowledgeGraph",
     "ContextManager",

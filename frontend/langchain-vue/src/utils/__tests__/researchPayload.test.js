@@ -13,7 +13,7 @@ import { toSnakeCase } from '../sessionTransformers.js'
 
 const baseForm = () => ({
   query: '测试主题',
-  enableWebSearch: true,
+  useWebSearch: true,
   enableSandbox: false,
   knowledgeBaseIds: ['kb-1'],
   providerId: 'openai',
@@ -51,12 +51,12 @@ describe('buildResearchStartPayload', () => {
     expect(payload.enableSandbox).toBe(true)
   })
 
-  it('既有字段保持：query/enableWebSearch/enableDocAnalysis 等原样透传', () => {
+  it('既有字段保持：query/useWebSearch/useDocAnalysis 等原样透传', () => {
     const form = baseForm()
     const payload = buildResearchStartPayload({ form, modelConfig: baseModelConfig(), enableDeepThinking: true })
     expect(payload.query).toBe('测试主题')
-    expect(payload.enableWebSearch).toBe(true)
-    expect(payload.enableDocAnalysis).toBe(true)
+    expect(payload.useWebSearch).toBe(true)
+    expect(payload.useDocAnalysis).toBe(true)
     expect(payload.knowledgeBaseIds).toEqual(['kb-1'])
     expect(payload.providerId).toBe('openai')
     expect(payload.modelName).toBe('gpt-4o')
@@ -64,12 +64,14 @@ describe('buildResearchStartPayload', () => {
     expect(payload.maxTokens).toBe(10240)
   })
 
-  it('网络边界：enableSandbox 经 toSnakeCase 转为 enable_sandbox', () => {
+  it('网络边界：开关经 toSnakeCase 转为后端统一字段名', () => {
     const form = baseForm()
     form.enableSandbox = true
     const payload = buildResearchStartPayload({ form, modelConfig: baseModelConfig(), enableDeepThinking: true })
     const network = toSnakeCase(payload)
     expect(network.enable_sandbox).toBe(true)
     expect(network.enable_sandbox).toBe(payload.enableSandbox)
+    expect(network.use_web_search).toBe(true)
+    expect(network.use_doc_analysis).toBe(true)
   })
 })

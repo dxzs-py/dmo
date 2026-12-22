@@ -17,6 +17,7 @@ LangChain 官方异常层次：
   - GuardrailsValidationError: Guardrails 验证失败
   - RateLimitExceededError: 速率限制超限
   - CheckpointError: 状态持久化失败
+  - AgentCreationError: Agent 创建/初始化失败（含 checkpointer 注入失败）
 """
 
 from typing import Any
@@ -94,6 +95,29 @@ class AgentExecutionError(LCAgentException):
             message,
             error_code="AGENT_EXECUTION_ERROR",
             details={"agent_type": agent_type, **details, **kwargs},
+            recoverable=recoverable,
+            user_message=user_message,
+        )
+
+
+class AgentCreationError(LCAgentException):
+    """Agent 创建/初始化失败（含 checkpointer 注入失败）。
+
+    定义在 ai_engine 异常体系内，使 classify_exception 的
+    ``isinstance(exc, LCAgentException)`` 分支自动命中，无需跨层 import
+    agent_hub（importlinter 禁止 ai_engine → agent_hub）。
+    """
+
+    DEFAULT_USER_MESSAGE = "智能体初始化失败，请稍后重试或联系管理员检查服务配置"
+
+    def __init__(self, message: str, **kwargs):
+        details = dict(kwargs.pop("details", None) or {})
+        recoverable = kwargs.pop("recoverable", False)
+        user_message = kwargs.pop("user_message", None)
+        super().__init__(
+            message,
+            error_code="AGENT_INIT_FAILED",
+            details=details,
             recoverable=recoverable,
             user_message=user_message,
         )

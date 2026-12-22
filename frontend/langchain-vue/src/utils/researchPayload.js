@@ -9,7 +9,7 @@
 /**
  * 构造 deepResearchAPI.start 请求负载
  * @param {Object} params - 构造入参
- * @param {Object} params.form - DeepResearchView 的 researchForm（含 query/enableWebSearch/
+ * @param {Object} params.form - DeepResearchView 的 researchForm（含 query/useWebSearch/
  *   knowledgeBaseIds/useMcp/selectedMcpServers/selectedTools/providerId/modelName/enableSandbox）
  * @param {Object} params.modelConfig - researchSettings.getModelConfig() 结果
  * @param {boolean} params.enableDeepThinking - 深度思考开关（researchSettings.thinkingEnabled）
@@ -18,8 +18,8 @@
 export function buildResearchStartPayload({ form, modelConfig, enableDeepThinking }) {
   return {
     query: form.query,
-    enableWebSearch: form.enableWebSearch,
-    enableDocAnalysis: form.knowledgeBaseIds.length > 0,
+    useWebSearch: form.useWebSearch,
+    useDocAnalysis: form.knowledgeBaseIds.length > 0,
     knowledgeBaseIds: form.knowledgeBaseIds,
     useMcp: form.useMcp,
     selectedMcpServers: form.selectedMcpServers,

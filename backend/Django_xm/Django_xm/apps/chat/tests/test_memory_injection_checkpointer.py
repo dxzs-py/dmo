@@ -5,21 +5,20 @@
 
 新语义：
 - 记忆注入：chat_service 获取注入文本（asyncio.to_thread，失败降级空串）→
-  AgentService 在 use_checkpointer 分支装配 MemoryInjectionMiddleware →
+  AgentService 装配 MemoryInjectionMiddleware →
   wrap_model_call 经 request.override 前插到**送达模型**的消息列表，
   **不写回 checkpoint state**；
 - 研究上下文：不经注入通道——AgentService 早已将 data["_research_system_prompt"]
-  作为 AgentConfig.system_prompt 注入（模型调用时拼接，不进 state），
-  graph_input 前置的 SystemMessage 与 system_prompt 本就重复，已一并移除；
-- 非受信内容消毒 / 非 checkpointer 分支语义不在本文件覆盖范围。
+  作为 AgentConfig.system_prompt 注入（模型调用时拼接，不进 state）；
+- 非受信内容消毒不在本文件覆盖范围。
 
 测试证明方式：
-1. chat_service 接线：checkpointer 分支 graph_input 仅含 human_msg（研究上下文
-   与记忆注入均不再进 graph_input/state），注入文本写入
-   data["_memory_injection_context"]（带参考提示尾注），query/session_id 正确透传，
-   获取在工作线程执行，失败/无记忆降级空串，无 session_id 不触发获取；
-2. AgentService 装配：use_checkpointer 且注入文本非空 → AgentConfig.middleware
-   含 MemoryInjectionMiddleware；文本为空或非 checkpointer → 不装配；
+1. chat_service 接线：graph_input 仅含 human_msg（研究上下文与记忆注入均不再
+   进 graph_input/state），注入文本写入 data["_memory_injection_context"]
+   （带参考提示尾注），query/session_id 正确透传，获取在工作线程执行，
+   失败/无记忆降级空串，无 session_id 不触发获取；
+2. AgentService 装配：注入文本非空 → AgentConfig.middleware
+   含 MemoryInjectionMiddleware；文本为空 → 不装配；
 3. 中间件语义：wrap/awrap_model_call 把注入块合并进最后一条 user message
    的 content（request.override，P0-1 注入位置：尾部易变区保缓存前缀），
    空/空白文本透传，不改写原请求消息列表；
@@ -64,10 +63,7 @@ def _make_service(get_injection_context_impl) -> ChatService:
     """构造绕过 __init__ 的 ChatService，context_service 换为注入桩"""
 
     service = ChatService.__new__(ChatService)
-    service._context_service = SimpleNamespace(
-        apply_context_engineering_for_checkpointer=lambda *args, **kwargs: {},
-        get_injection_context=get_injection_context_impl,
-    )
+    service._context_service = SimpleNamespace(get_injection_context=get_injection_context_impl)
     return service
 
 
@@ -87,7 +83,7 @@ def _run_build(service, data, research_context=None):
             ChatService,
             "_create_agent_with_memory",
             new=mock.AsyncMock(
-                return_value=(SimpleNamespace(), _THREAD_CONFIG, True, SimpleNamespace())
+                return_value=(SimpleNamespace(), _THREAD_CONFIG, SimpleNamespace())
             ),
         ),
         mock.patch.object(
@@ -175,7 +171,7 @@ class CheckpointerBranchGraphInputTests(SimpleTestCase):
         self.assertEqual(graph_input, {"messages": [human_msg]})
 
     def test_no_session_id_skips_fetch(self):
-        """无 session_id（use_checkpointer 必为 False）不触发注入获取"""
+        """无 session_id 不触发注入获取"""
         fetch_calls = []
 
         def _fake_injection(query, session_id=None):
@@ -226,26 +222,22 @@ class AgentServiceMiddlewareWiringTests(SimpleTestCase):
     def _run_create(self, data):
         service = self._make_service()
         with mock.patch(
-            "Django_xm.apps.ai_engine.services.checkpointer_factory.get_async_checkpointer",
-            new=mock.AsyncMock(return_value=SimpleNamespace()),
-        ), mock.patch(
             "Django_xm.apps.agent_hub.create", return_value=SimpleNamespace()
         ) as mock_create:
-            _agent, _thread_config, use_checkpointer, config = asyncio.run(
+            _agent, _thread_config, config = asyncio.run(
                 service.create_agent_with_memory(data)
             )
-        return use_checkpointer, config, mock_create
+        return config, mock_create
 
     def test_middleware_attached_when_injection_text_present(self):
-        """use_checkpointer 且注入文本非空 → AgentConfig.middleware 含注入中间件"""
+        """注入文本非空 → AgentConfig.middleware 含注入中间件"""
         data = {
             "session_id": "s-1",
             "mode": "agent",
             "_memory_injection_context": _INJECTION_TEXT,
         }
-        use_checkpointer, config, _mock_create = self._run_create(data)
+        config, _mock_create = self._run_create(data)
 
-        self.assertTrue(use_checkpointer)
         injection_middleware = [
             m for m in (config.middleware or []) if isinstance(m, MemoryInjectionMiddleware)
         ]
@@ -255,32 +247,8 @@ class AgentServiceMiddlewareWiringTests(SimpleTestCase):
     def test_no_middleware_when_injection_text_empty(self):
         """注入文本为空（无记忆/获取失败降级）→ 不装配注入中间件"""
         data = {"session_id": "s-1", "mode": "agent", "_memory_injection_context": ""}
-        use_checkpointer, config, _mock_create = self._run_create(data)
+        config, _mock_create = self._run_create(data)
 
-        self.assertTrue(use_checkpointer)
-        self.assertFalse(
-            any(isinstance(m, MemoryInjectionMiddleware) for m in (config.middleware or []))
-        )
-
-    def test_no_middleware_when_checkpointer_unavailable(self):
-        """异步 checkpointer 不可用（降级非 checkpointer 链路）→ 不装配（避免双注入）"""
-        service = self._make_service()
-        data = {
-            "session_id": "s-1",
-            "mode": "agent",
-            "_memory_injection_context": _INJECTION_TEXT,
-        }
-        with mock.patch(
-            "Django_xm.apps.ai_engine.services.checkpointer_factory.get_async_checkpointer",
-            new=mock.AsyncMock(return_value=None),
-        ), mock.patch(
-            "Django_xm.apps.agent_hub.create", return_value=SimpleNamespace()
-        ):
-            _agent, _thread_config, use_checkpointer, config = asyncio.run(
-                service.create_agent_with_memory(data)
-            )
-
-        self.assertFalse(use_checkpointer)
         self.assertFalse(
             any(isinstance(m, MemoryInjectionMiddleware) for m in (config.middleware or []))
         )

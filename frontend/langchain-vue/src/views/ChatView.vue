@@ -147,7 +147,6 @@ const handleContinueResearch = (taskId) => {
   if (chatStore.isLoading) return
   chatStore.currentMode = 'deep-research'
   chatStore.sendMessage('请继续深入研究', {
-    useTools: true,
     continueTaskId: taskId,
   })
 }

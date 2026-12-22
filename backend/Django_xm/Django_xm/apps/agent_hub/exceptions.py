@@ -1,11 +1,8 @@
+from Django_xm.apps.ai_engine.services.exceptions import AgentCreationError
 from Django_xm.common.exceptions import BaseAppError
 
 
 class AgentHubError(BaseAppError):
-    pass
-
-
-class AgentCreationError(AgentHubError):
     pass
 
 

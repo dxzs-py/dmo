@@ -68,8 +68,6 @@ export function useChatInput() {
     selectedTools.value = data?.selectedTools ?? []
   })
 
-  const hasMcpToolSelected = computed(() => selectedMcpServers.value.length > 0)
-
   const sendMessage = async () => {
     if (pendingAttachments.value.some(att => att.status === 'uploading')) {
       ElMessage.warning('请等待附件上传完成')
@@ -94,11 +92,9 @@ export function useChatInput() {
     try {
       logger.log('[ChatInput] 发送消息, attachmentIds:', uploadedAttachmentIds)
       await chatStore.sendMessage(message, {
-        useTools: true,
         useWebSearch: useWebSearch.value,
         useKnowledgeBase: !!(sessionStore.selectedKnowledgeBase?.id || sessionStore.selectedKnowledgeBases?.length > 0),
         useDeepThinking: useDeepThinking.value,
-        useMcp: hasMcpToolSelected.value,
         selectedMcpServers: selectedMcpServers.value.length > 0 ? selectedMcpServers.value : null,
         selectedTools: selectedTools.value.length > 0 ? selectedTools.value : null,
         attachmentIds: uploadedAttachmentIds,
@@ -307,7 +303,6 @@ export function useChatInput() {
     selectedMcpServers,
     selectedTools,
     pendingAttachments,
-    hasMcpToolSelected,
     isUploading,
     sendMessage,
     handleSuggestionClick,

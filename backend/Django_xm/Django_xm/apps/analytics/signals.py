@@ -192,7 +192,7 @@ def on_research_task_created(sender, instance, created, **kwargs):
         metadata={
             "query": instance.query[:200],
             "depth": instance.research_depth,
-            "enable_web_search": instance.enable_web_search,
+            "use_web_search": instance.use_web_search,
         },
         ip_address=ip,
         user_agent=ua,

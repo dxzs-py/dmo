@@ -8,6 +8,19 @@ info:
   license:
     name: MIT License
 paths:
+  /api/v1/ai-engine/settings/:
+    get:
+      operationId: ai_engine_settings_retrieve
+      description: 获取全部 AI 设置
+      tags:
+      - ai-engine
+      security:
+      - jwtAuth: []
+      - cookieAuth: []
+      - basicAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/analytics/track/event/:
     post:
       operationId: analytics_track_event_create
@@ -299,7 +312,7 @@ paths:
 
         权限按 scope 分派：
         - query：仅清除当前用户自己的 rag_query 缓存，普通用户可用；
-        - all / model / pattern：影响全局缓存，仅管理员可用。
+        - all / pattern：影响全局缓存，仅管理员可用。
       tags:
       - cache
       security:
@@ -790,11 +803,13 @@ paths:
     post:
       operationId: knowledge_search_all_create
       description: |-
-        跨库聚合检索：单次 embedding → 并发检索用户全部（或指定）索引 → RRF 融合。
+        跨库聚合检索：按维度分组 embed → 并发检索用户全部（或指定）索引 → RRF 融合。
 
         排序语义：各库绝对 score 跨库不可比，融合按排名倒数（RRF，k=60），
         融合分 = Σ 1/(rrf_k + 库内排名)；同库内相对顺序保持不变。
         单库异常计入 failed_indexes 不中断整体；全部失败/空结果返回 200 + 空数组。
+        3.6：不同库可能由不同维度 embedding 建库——按维度分组，每组一次 embed，
+        组内共享 query 向量；某组 embedding 失败仅该组计入 failed。
 
         RP-01：段1（归属校验/目标索引解析）走主执行器；段2（query embedding +
         ThreadPoolExecutor 并发检索 + RRF 融合）经 thread_sensitive=False 进线程池。
@@ -1566,7 +1581,7 @@ paths:
   /api/v1/tools/skills/:
     get:
       operationId: tools_skills_retrieve
-      description: Skill 集合视图：GET 列表 / POST 创建自定义 Skill
+      description: Skill 集合：GET 文件系统 L1 清单 / POST 上传 ZIP 安装到用户层。
       tags:
       - tools
       security:
@@ -1578,7 +1593,7 @@ paths:
           description: No response body
     post:
       operationId: tools_skills_create
-      description: Skill 集合视图：GET 列表 / POST 创建自定义 Skill
+      description: Skill 集合：GET 文件系统 L1 清单 / POST 上传 ZIP 安装到用户层。
       tags:
       - tools
       security:
@@ -1589,9 +1604,9 @@ paths:
         '200':
           description: No response body
   /api/v1/tools/skills/{name}/:
-    put:
-      operationId: tools_skills_update
-      description: Skill 资源视图：PUT 更新 / DELETE 删除（name 经 URL path 传递）
+    get:
+      operationId: tools_skills_retrieve_2
+      description: Skill 单资源：GET 预览 SKILL.md 正文 / DELETE 卸载用户层技能。
       parameters:
       - in: path
         name: name
@@ -1609,7 +1624,7 @@ paths:
           description: No response body
     delete:
       operationId: tools_skills_destroy
-      description: Skill 资源视图：PUT 更新 / DELETE 删除（name 经 URL path 传递）
+      description: Skill 单资源：GET 预览 SKILL.md 正文 / DELETE 卸载用户层技能。
       parameters:
       - in: path
         name: name
@@ -1625,59 +1640,10 @@ paths:
       responses:
         '200':
           description: No response body
-  /api/v1/tools/skills/packages/:
+  /api/v1/tools/skills/debug/:
     get:
-      operationId: tools_skills_packages_retrieve
-      description: Skill 包集合视图：GET 列表 / POST 上传 ZIP 包
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
-    post:
-      operationId: tools_skills_packages_create
-      description: Skill 包集合视图：GET 列表 / POST 上传 ZIP 包
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
-  /api/v1/tools/skills/packages/{name}/:
-    get:
-      operationId: tools_skill_package_detail
-      description: Skill 包资源视图：GET 查看 SKILL.md 内容 / DELETE 卸载（name 经 URL path 传递）
-      parameters:
-      - in: path
-        name: name
-        schema:
-          type: string
-        required: true
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
-    delete:
-      operationId: tools_skills_packages_destroy
-      description: Skill 包资源视图：GET 查看 SKILL.md 内容 / DELETE 卸载（name 经 URL path 传递）
-      parameters:
-      - in: path
-        name: name
-        schema:
-          type: string
-        required: true
+      operationId: tools_skills_debug_retrieve
+      description: Skill 诊断端点：返回 L1 清单完整元数据与告警（含不可用技能原因）。
       tags:
       - tools
       security:
@@ -2558,10 +2524,10 @@ components:
         additional_query:
           type: string
           description: 补充说明（可选，追加到原研究主题后）
-        enable_web_search:
+        use_web_search:
           type: boolean
           default: true
-        enable_doc_analysis:
+        use_doc_analysis:
           type: boolean
           default: false
         enable_sandbox:
@@ -2626,11 +2592,11 @@ components:
           type: string
           default: standard
           description: 研究深度：basic / standard / comprehensive
-        enable_web_search:
+        use_web_search:
           type: boolean
           default: true
           description: 是否启用网络搜索
-        enable_doc_analysis:
+        use_doc_analysis:
           type: boolean
           default: false
           description: 是否启用文档分析

@@ -389,8 +389,8 @@ class TestSessionManager(unittest.TestCase):
                 query="q",
                 created_by_id=1,
                 session_id="s1",
-                enable_web_search=True,
-                enable_doc_analysis=False,
+                use_web_search=True,
+                use_doc_analysis=False,
                 knowledge_base_ids=[],
                 use_mcp=False,
                 selected_mcp_servers=[],
@@ -422,8 +422,8 @@ class TestSessionManager(unittest.TestCase):
             query="研究量子计算",
             created_by_id=7,
             session_id="s9",
-            enable_web_search=False,
-            enable_doc_analysis=False,
+            use_web_search=False,
+            use_doc_analysis=False,
             enable_sandbox=False,
             knowledge_base_ids=[],
             use_mcp=False,
@@ -501,8 +501,8 @@ class TestSessionManager(unittest.TestCase):
                 query="q",
                 created_by_id=1,
                 session_id="s1",
-                enable_web_search=True,
-                enable_doc_analysis=False,
+                use_web_search=True,
+                use_doc_analysis=False,
                 enable_sandbox=False,
                 knowledge_base_ids=[],
                 use_mcp=False,
@@ -1040,7 +1040,7 @@ class TestRecoverChatApprovals(unittest.TestCase):
             ) as chat_objs, mock.patch.object(
                 mgr, "start_session", new_callable=mock.AsyncMock
             ) as start:
-                chat_objs.filter.return_value.values_list.return_value = ["sess-1"]
+                chat_objs.filter.return_value.values_list.return_value = [("sess-1", "agent")]
                 await mgr._recover_chat_approvals()
             start.assert_awaited_once()
             payload = start.await_args.args[0]
@@ -1055,6 +1055,40 @@ class TestRecoverChatApprovals(unittest.TestCase):
             # B4 勘误：恢复 payload 必须满足 chat_service 硬索引契约
             assert payload["mode"] == "agent"
             assert payload["message"] == ""
+
+        asyncio.run(_case())
+
+    def test_restores_real_mode_from_session_not_hardcoded_agent(self):
+        """deep-research 会话的审批恢复应使用会话真实 mode，而非硬编码 agent。"""
+        async def _case():
+            mgr = SessionManager(max_concurrency=5)
+            rows = [
+                SimpleNamespace(
+                    source_id="sess-deep",
+                    user_id=7,
+                    extra={
+                        "graph_interrupt_id": "g1",
+                        "message_id": "42",
+                        "tool_config": {},
+                        "model_config": {},
+                    },
+                ),
+            ]
+            qs = mock.Mock()
+            qs.filter.return_value.order_by.return_value = rows
+            with mock.patch(
+                "Django_xm.apps.approvals.models.Approval.objects", qs
+            ), mock.patch(
+                "Django_xm.apps.chat.models.ChatSession.objects"
+            ) as chat_objs, mock.patch.object(
+                mgr, "start_session", new_callable=mock.AsyncMock
+            ) as start:
+                chat_objs.filter.return_value.values_list.return_value = [
+                    ("sess-deep", "deep-research")
+                ]
+                await mgr._recover_chat_approvals()
+            start.assert_awaited_once()
+            assert start.await_args.args[0]["mode"] == "deep-research"
 
         asyncio.run(_case())
 
@@ -1084,7 +1118,7 @@ class TestRecoverChatApprovals(unittest.TestCase):
                 mgr, "start_session", new_callable=mock.AsyncMock
             ) as start:
                 # sess-live 存活于 DB（否则会被孤儿收编路径移除，绕过内存查重分支）
-                chat_objs.filter.return_value.values_list.return_value = ["sess-live"]
+                chat_objs.filter.return_value.values_list.return_value = [("sess-live", "agent")]
                 await mgr._recover_chat_approvals()
             start.assert_not_awaited()
 
@@ -1112,7 +1146,7 @@ class TestRecoverChatApprovals(unittest.TestCase):
             ) as chat_objs, mock.patch.object(
                 mgr, "start_session", side_effect=_start
             ):
-                chat_objs.filter.return_value.values_list.return_value = ["s-bad", "s-ok"]
+                chat_objs.filter.return_value.values_list.return_value = [("s-bad", "agent"), ("s-ok", "agent")]
                 await mgr._recover_chat_approvals()  # 不抛异常
 
         asyncio.run(_case())

@@ -40,7 +40,7 @@
         </span>
       </el-form-item>
       <el-form-item label="启用网络搜索">
-        <el-switch v-model="continueForm.enableWebSearch" />
+        <el-switch v-model="continueForm.useWebSearch" />
       </el-form-item>
       <el-form-item label="选择知识库">
         <div class="kb-selector">
@@ -111,7 +111,7 @@ const researchSettings = useResearchSettingsStore()
 
 const continueForm = reactive({
   additionalQuery: '',
-  enableWebSearch: true,
+  useWebSearch: true,
   knowledgeBaseIds: [],
   providerId: null,
   modelName: null,
@@ -148,7 +148,7 @@ watch(
     const taskData = props.parentTask
     if (!taskData) return
     continueForm.additionalQuery = ''
-    continueForm.enableWebSearch = taskData.enableWebSearch ?? true
+    continueForm.useWebSearch = taskData.useWebSearch ?? true
     continueForm.knowledgeBaseIds = taskData.knowledgeBaseIds || []
     continueForm.providerId = taskData.providerId || null
     continueForm.modelName = taskData.modelName || null

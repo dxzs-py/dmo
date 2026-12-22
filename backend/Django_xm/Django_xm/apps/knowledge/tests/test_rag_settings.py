@@ -137,6 +137,8 @@ class AISettingsRagApiTests(SimpleTestCase):
             mock.patch(f"{_VIEWS}.get_available_providers", return_value=[]),
             mock.patch(f"{_VIEWS}._get_embedding_providers", return_value=[]),
             mock.patch.object(AISettingsView, "_get_index_dimensions", return_value=[]),
+            mock.patch.object(AISettingsView, "_get_context_bounds", return_value={}),
+            mock.patch.object(AISettingsView, "_get_output_bounds", return_value={}),
             mock.patch(_GET, return_value={}),
         ):
             response = AISettingsView().get(self._request())

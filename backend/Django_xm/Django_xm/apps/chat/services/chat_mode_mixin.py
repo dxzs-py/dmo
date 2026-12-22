@@ -104,10 +104,10 @@ class ChatModeOrchestrationMixin:
         for degradation in data.pop("_stream_degradation_events", []):
             yield {"type": "degradation", "data": degradation}
 
-        # MCP 工具和用户选择工具
-        data["_deep_extra_tools"] = await self._tool_service.get_deep_research_tools(data)
-        if data.get("_retriever_tool_list") and len(data["_retriever_tool_list"]) > 1:
-            data.setdefault("_deep_extra_tools", []).extend(data["_retriever_tool_list"][1:])
+        # MCP 工具和用户选择工具（单入口按 mode 分派）。
+        # 检索工具单独走 _retriever_tool 参数，执行端据 knowledge_base_ids 重建，
+        # 不混入 extra_tools（跨库检索器只有一个）。
+        data["_deep_extra_tools"] = await self._tool_service.get_tools(data)
         async for event in self._create_agent_for_mode(
             "deep-research", data, usage_tracker, token_detail_tracker
         ):
@@ -150,20 +150,10 @@ class ChatModeOrchestrationMixin:
             data["_enable_deep_thinking"] = True
 
     def _resolve_use_tools_flag(self, data: dict[str, Any]) -> None:
-        """动态判断 use_tools：优先尊重前端显式传参，否则按各工具/能力开关推断"""
-        # 尊重前端显式传递的 use_tools 参数
-        explicit_use_tools = data.get("use_tools")
-        if explicit_use_tools is not None:
-            data["use_tools"] = bool(explicit_use_tools)
-        else:
-            use_web_search = data.get("use_web_search", False)
-            use_mcp = data.get("use_mcp", False)
-            use_knowledge_base = data.get("use_knowledge_base", False)
-            selected_tools = data.get("selected_tools")
-            has_any_tool_enabled = bool(
-                use_web_search or use_mcp or use_knowledge_base or selected_tools or data.get("_extra_tools")
-            )
-            data["use_tools"] = has_any_tool_enabled
+        """按单一真源写入 use_tools，供下游只读。"""
+        from Django_xm.apps.tools.tool_flags import resolve_tool_flags
+
+        data["use_tools"] = resolve_tool_flags(data)
 
     async def _create_agent_for_mode(
         self,
@@ -205,7 +195,7 @@ class ChatModeOrchestrationMixin:
             retriever_tool=data.get("_retriever_tool"),
             task_title=data.get("_original_message"),
             selected_tools=data.get("selected_tools"),
-            use_mcp=data.get("use_mcp", False),
+            use_mcp=bool(data.get("use_mcp", False)) or bool(data.get("selected_mcp_servers")),
             selected_mcp_servers=data.get("selected_mcp_servers"),
             enable_sandbox=data.get("enable_sandbox", False),
         )

@@ -37,15 +37,14 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from langchain_core.messages import HumanMessage
 
-from Django_xm.apps.ai_engine.config import AGENT_RECURSION_LIMIT_CHAT
 from Django_xm.apps.chat.models import ChatMode
 
-from ..utils import convert_chat_history
+from ..utils import convert_chat_history  # noqa: F401 — stream/fallback.py 从本模块命名空间导入
 from .agent_service import AgentService
 from .chat_message_builder import ChatMessageBuilder
 from .chat_mode_mixin import ChatModeOrchestrationMixin
 from .chat_stream_mixin import AgentStreamMixin
-from .context_service import ContextService, build_context_degradation_events
+from .context_service import ContextService
 from .deep_chat_service import DeepChatService
 from .rag_chat_service import RAGChatService
 from .stream_helpers import build_context_info
@@ -67,8 +66,6 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
     - AgentStreamMixin: agent 流式执行阶段编排
     - SubagentStreamMixin: 子代理正文/工具事件回调
     """
-
-    CHECKPOINTER_ENABLED = True
 
     def __init__(self, user_id: int | None = None, thread_id: str | None = None):
         self.user_id = user_id
@@ -136,23 +133,14 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
 
     def _build_tool_config(self, data: dict[str, Any]) -> dict[str, Any]:
         from Django_xm.apps.tools import TOOL_TIER_STANDARD
+        from Django_xm.apps.tools.tool_flags import resolve_tool_flags
 
-        use_web_search = data.get("use_web_search", False)
-        use_mcp = data.get("use_mcp", False)
-        selected_tools = data.get("selected_tools")
         selected_mcp_servers = data.get("selected_mcp_servers")
-        use_knowledge_base = data.get("use_knowledge_base", False)
-        # 尊重前端显式传递的 use_tools 参数
-        explicit_use_tools = data.get("use_tools")
-        if explicit_use_tools is not None:
-            has_any_tool_enabled = bool(explicit_use_tools)
-        else:
-            has_any_tool_enabled = bool(use_web_search or use_mcp or use_knowledge_base or selected_tools)
         return {
-            "use_tools": has_any_tool_enabled,
-            "use_web_search": use_web_search,
-            "use_mcp": use_mcp,
-            "selected_tools": selected_tools,
+            "use_tools": resolve_tool_flags(data),
+            "use_web_search": data.get("use_web_search", False),
+            "use_mcp": bool(data.get("use_mcp", False)) or bool(selected_mcp_servers),
+            "selected_tools": data.get("selected_tools"),
             "selected_mcp_servers": selected_mcp_servers,
             "user_id": self.user_id,
             "tool_tier": data.get("tool_tier", TOOL_TIER_STANDARD),
@@ -177,11 +165,7 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         mode: str = ChatMode.AGENT,
         model_name: str | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """应用上下文工程（**公共 API**：供 stream/fallback.py 等协作对象调用）。
-
-        注意：checkpointer 专用变体仍在 `_apply_context_engineering_for_checkpointer`
-        （仅类内使用，保持私有）。
-        """
+        """应用上下文工程（**公共 API**：供 stream/fallback.py 等协作对象调用）。"""
         return self._context_service.apply_context_engineering(
             chat_history,
             query,
@@ -206,18 +190,6 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         """
         return await asyncio.to_thread(
             self.apply_context_engineering, chat_history, query, mode, model_name
-        )
-
-    def _apply_context_engineering_for_checkpointer(
-        self,
-        user_message: str,
-        model_name: str | None = None,
-        mode: str = ChatMode.AGENT,
-    ) -> dict[str, Any]:
-        return self._context_service.apply_context_engineering_for_checkpointer(
-            user_message,
-            model_name,
-            mode,
         )
 
     async def run_agent_session(
@@ -393,7 +365,6 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         )
 
         tool = build_knowledge_base_search_tool(bundles=bundles, k=5)
-        data.setdefault("_retriever_tool_list", []).append(tool)
         data["_retriever_tool"] = tool
 
     async def _inject_agent_retriever_tools(self, data: dict[str, Any]) -> None:
@@ -437,17 +408,16 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         # 1.2 运行时动态注入：checkpointer 主链路的记忆注入文本在 agent 构造前获取。
         # get_injection_context 为同步方法（含 KG 检索与逐条同步 embed_query 远程调用），
         # 经 asyncio.to_thread 移入工作线程（与 aapply_context_engineering 同调度策略）；
-        # 失败降级为不注入（warning 留痕），不阻断对话。判定条件与
-        # AgentService.create_agent_with_memory 的 use_checkpointer 同源
-        # （CHECKPOINTER_ENABLED and session_id）。注入文本经 data 传递（主 agent 与
-        # 预创建降级 agent 同源接线），由 MemoryInjectionMiddleware 在每次模型调用前
+        # 失败降级为不注入（warning 留痕），不阻断对话。存在 session_id 即走
+        # checkpointer 主链路，注入文本经 data 传递（主 agent 与预创建降级 agent
+        # 同源接线），由 MemoryInjectionMiddleware 在每次模型调用前
         # request.override 合并进最后一条 user message（注入不进
         # graph_input/checkpoint state，且位于尾部易变区不破坏缓存前缀）。
         # 文档上下文/当前时间不经本通道：由 builder 链易变分区
         # （_common.build_dynamic_context_prompt → attach_volatile_injection）
         # 经 merge_injection_text 并入同一注入块（去重），避免双注入。
         memory_injection_context = ""
-        if AgentService.CHECKPOINTER_ENABLED and data.get("session_id"):
+        if data.get("session_id"):
             try:
                 memory_injection_context = await asyncio.to_thread(
                     self._context_service.get_injection_context,
@@ -464,7 +434,7 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
                 )
         data["_memory_injection_context"] = memory_injection_context
 
-        agent, thread_config, use_checkpointer, agent_config = await self._create_agent_with_memory(
+        agent, thread_config, agent_config = await self._create_agent_with_memory(
             data,
             prompt_mode=data["mode"],
             tool_config=tool_config,
@@ -473,76 +443,27 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
 
         human_msg = await self.acreate_human_message(data)
 
-        if use_checkpointer:
-            # Checkpointer 模式下仍执行注入检测和预算分配
-            self._apply_context_engineering_for_checkpointer(
-                user_message=data.get("message", ""),
-                model_name=data.get("model_name"),
-                mode=data.get("mode", "agent"),
-            )
-
-            # 业务等待恢复模式（wait_for_subagent 挂起后子代理终态唤醒）：
-            # graph_input 为执行器注入的 Command(resume={interrupt_id: {...}})，
-            # 从 checkpoint 续跑（不发新消息）；必须跳过下方 pending interrupt
-            # 自动拒绝清理——wait interrupt 正处于 pending，误拒会导致
-            # wait_for_subagent 收到非法 resume 值（"子代理结果缺失"）。
-            resume_command = data.get("resume_command")
-            if resume_command is not None:
-                graph_input = resume_command
-                config = thread_config
-                logger.info("[ChatExec] 业务等待恢复模式：以 Command(resume) 续跑（跳过 pending interrupt 清理）")
-            else:
-                # 检查 checkpoint 中是否有 pending interrupt，如果有则自动拒绝
-                # 避免用户在有 pending interrupt 时发新消息导致状态损坏
-                # （session_id：审批行定位键，与创建点 ctx.session_id（data["session_id"]
-                #  or "" 归一）同源，阶段 7 票①）
-                await self._auto_reject_pending_interrupts(
-                    agent, thread_config, session_id=data.get("session_id") or ""
-                )
-
-                # 1.2：graph_input 仅含本轮 human 消息。记忆注入由
-                # MemoryInjectionMiddleware（AgentService 按 use_checkpointer 装配）
-                # 在每次模型调用前 request.override 动态前插，不写回 checkpoint
-                # state（旧实现把研究上下文 + 记忆注入 SystemMessage 前置进
-                # graph_input，随 checkpoint 持久化且逐轮堆积）。研究上下文不经
-                # 本通道：AgentService 已将 data["_research_system_prompt"] 作为
-                # AgentConfig.system_prompt 注入（模型调用时拼接，同样不进 state）。
-                graph_input = {"messages": [human_msg]}
-                config = thread_config
+        # 业务等待恢复模式（wait_for_subagent 挂起后子代理终态唤醒）：
+        # graph_input 为执行器注入的 Command(resume={interrupt_id: {...}})，
+        # 从 checkpoint 续跑（不发新消息）；必须跳过下方 pending interrupt
+        # 自动拒绝清理——wait interrupt 正处于 pending，误拒会导致
+        # wait_for_subagent 收到非法 resume 值（"子代理结果缺失"）。
+        resume_command = data.get("resume_command")
+        if resume_command is not None:
+            graph_input = resume_command
+            logger.info("[ChatExec] 业务等待恢复模式：以 Command(resume) 续跑（跳过 pending interrupt 清理）")
         else:
-            chat_history = data.get("chat_history", [])
-            user_message = data.get("message", "")
-            model_name_for_budget = data.get("model_name")
-
-            # 1.5 注入检测仅留痕（无隔离动作）：用户消息原文仍进入上下文工程与
-            # 模型上下文。非受信内容的消毒发生在 ContextManager._build_base_context
-            # （sanitize_user_input 以 user_input 信封包裹 query 后进结构化上下文），
-            # 此处不改写用户消息——改写会破坏落库/前端展示与对话历史一致性。
-            # 旧日志"用户输入将被隔离"为假隔离表述，已改为真实语义。
-            if self._context_service.check_injection(user_message):
-                logger.warning("检测到指令注入尝试（已留痕，未隔离；用户输入原样进入上下文工程）")
-
-            chat_history, ce_metadata = await self.aapply_context_engineering(
-                chat_history,
-                user_message,
-                mode=data.get("mode", "agent"),
-                model_name=model_name_for_budget,
+            # 检查 checkpoint 中是否有 pending interrupt，如果有则自动拒绝
+            # 避免用户在有 pending interrupt 时发新消息导致状态损坏
+            # （session_id：审批行定位键，与创建点 ctx.session_id（data["session_id"]
+            #  or "" 归一）同源，阶段 7 票①）
+            await self._auto_reject_pending_interrupts(
+                agent, thread_config, session_id=data.get("session_id") or ""
             )
-            # 4.4/4.8：质量门禁降级摘要与最终裁剪转用户可见提示（degradation
-            # 事件经 _process_normal_stream_chat 冲刷广播，前端 type=degradation）
-            for degradation_event in build_context_degradation_events(ce_metadata):
-                data.setdefault("_stream_degradation_events", []).append(degradation_event)
-            langchain_chat_history = convert_chat_history(chat_history)
-            messages = list(langchain_chat_history) if langchain_chat_history else []
-            # 非 Checkpointer 模式：将研究上下文作为 SystemMessage 注入到对话历史最前面
-            if research_context:
-                from langchain_core.messages import SystemMessage
 
-                research_system_msg = SystemMessage(content=data["_research_system_prompt"])
-                messages.insert(0, research_system_msg)
-            messages.append(human_msg)
-            graph_input = {"messages": messages}
-            # chat 单轮对话：工具循环步数适中（常量取值依据见 ai_engine/config.py）
-            config = {"recursion_limit": AGENT_RECURSION_LIMIT_CHAT}
+            # graph_input 仅含本轮 human 消息。记忆注入由 MemoryInjectionMiddleware
+            # 在每次模型调用前 request.override 动态前插，不写回 checkpoint state。
+            # 研究上下文经 AgentConfig.system_prompt 注入（模型调用时拼接，不进 state）。
+            graph_input = {"messages": [human_msg]}
 
-        return agent, graph_input, config, agent_config
+        return agent, graph_input, thread_config, agent_config

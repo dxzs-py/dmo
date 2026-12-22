@@ -1,22 +1,9 @@
-"""D1（审计 PF-05/P2-7）：apply_context_engineering 非 checkpointer 分支移出事件循环。
+"""apply_context_engineering 移出事件循环（审计 PF-05/P2-7）。
 
-修复前缺口（audit perf PF-05）：
-- ``chat_service._build_stream_agent_and_input``（async，use_checkpointer=False 分支）
-  与 ``stream/fallback.stream_without_tools`` 在事件循环上
-  直接同步调用 ``apply_context_engineering`` → ``build_structured_context`` 同步执行
-  KG/store 检索与逐条同步 ``embed_query``（远程 API，最多 10 次串行），
-  命中时 FastAPI 执行服务事件循环停摆，同循环其他会话/WS 广播全部被卡。
-  （原第三个调用点 ``_invoke_chat_graph`` 属非流式孤儿链，已随 CT-01=A 删除，
-  其接线用例一并移除。）
-
-修复：新增 ``ChatService.aapply_context_engineering``（asyncio.to_thread 调度），
-两个生产调用点统一改走该入口；仅改调度不改编排，输入输出与同步版一致。
-
-测试证明方式：
-1. 时序死锁式断言——同步重活阻塞在 threading.Event 上，只有事件循环上的心跳协程
-   置位后才能结束；若重活直接跑在循环上则心跳永远无法先于重活完成（断言必败）；
-2. 线程身份断言——同步实现执行线程 ≠ 事件循环线程；
-3. 调用点接线断言——均经异步入口调度，同步入口零直接调用。
+覆盖两类入口：
+1. ``ChatService.aapply_context_engineering`` 自身：同步重活经 asyncio.to_thread
+   调度，事件循环不被阻塞（时序 + 线程身份断言）。
+2. ``stream/fallback.stream_without_tools``：只经异步入口调度，同步入口零调用。
 
 运行：
     python manage.py test Django_xm.apps.chat.tests.test_context_engineering_off_loop
@@ -25,8 +12,6 @@
 import asyncio
 import threading
 import time
-from contextlib import ExitStack
-from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -35,7 +20,6 @@ from langchain_core.messages import AIMessage, HumanMessage
 from Django_xm.apps.ai_engine.services import llm_fallback as llm_fallback_module
 from Django_xm.apps.ai_engine.services.cost_tracker import create_token_detail_tracker
 from Django_xm.apps.ai_engine.services.usage_tracker import create_usage_tracker
-from Django_xm.apps.chat.services import chat_service as chat_service_module
 from Django_xm.apps.chat.services.chat_service import ChatService
 from Django_xm.apps.chat.services.stream.fallback import FallbackStreamService
 
@@ -148,69 +132,7 @@ class AapplyContextEngineeringOffLoopTests(SimpleTestCase):
 
 
 # ---------------------------------------------------------------------------
-# 2. 调用点接线：_build_stream_agent_and_input 非 checkpointer 分支
-# ---------------------------------------------------------------------------
-
-
-class BuildStreamAgentInputOffLoopWiringTests(SimpleTestCase):
-    def test_non_checkpointer_branch_schedules_off_loop(self):
-        """_build_stream_agent_and_input 非 checkpointer 分支：同步实现经 to_thread 执行"""
-        timeline = {}
-        release = threading.Event()
-        service = ChatService.__new__(ChatService)
-        service._context_service = SimpleNamespace(check_injection=lambda msg: False)
-        converted = {}
-
-        def _spy_apply(self, chat_history, query, mode="agent", model_name=None):
-            timeline["work_thread"] = threading.current_thread()
-            release.set()
-            processed = [*chat_history, {"role": "assistant", "content": "ctx"}]
-            return processed, {"pruned": True}
-
-        def _fake_convert(history):
-            converted["args"] = history
-            return []
-
-        human_msg = HumanMessage(content="hi")
-        data = {
-            "mode": "agent",
-            "message": "hello",
-            "chat_history": [{"role": "user", "content": "hello"}],
-            "model_name": _REQUESTED_MODEL,
-        }
-
-        async def scenario():
-            timeline["loop_thread"] = threading.current_thread()
-            return await service._build_stream_agent_and_input(data, {}, [], None)
-
-        patches = [
-            mock.patch.object(
-                ChatService,
-                "_create_agent_with_memory",
-                new=mock.AsyncMock(return_value=(SimpleNamespace(), {}, False, SimpleNamespace())),
-            ),
-            mock.patch.object(
-                ChatService, "acreate_human_message", new=mock.AsyncMock(return_value=human_msg)
-            ),
-            mock.patch.object(ChatService, "apply_context_engineering", new=_spy_apply),
-            mock.patch.object(chat_service_module, "convert_chat_history", new=_fake_convert),
-        ]
-        with ExitStack() as stack:
-            for p in patches:
-                stack.enter_context(p)
-            _agent, graph_input, config, _agent_config = asyncio.run(scenario())
-
-        self.assertIsNot(timeline["work_thread"], timeline["loop_thread"])
-        self.assertEqual(
-            converted["args"],
-            [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "ctx"}],
-        )
-        self.assertIs(graph_input["messages"][-1], human_msg)
-        self.assertEqual(config, {"recursion_limit": chat_service_module.AGENT_RECURSION_LIMIT_CHAT})
-
-
-# ---------------------------------------------------------------------------
-# 3. 调用点接线：fallback.stream_without_tools
+# 2. 调用点接线：fallback.stream_without_tools
 # ---------------------------------------------------------------------------
 
 

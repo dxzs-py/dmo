@@ -124,7 +124,7 @@ export function useDeepResearchKnowledge({ task }) {
 
   const autoLoadDocAnalysis = async () => {
     if (!task.value?.taskId) return
-    if (!task.value?.enableDocAnalysis) return
+    if (!task.value?.useDocAnalysis) return
     await loadDocAnalysis()
   }
 

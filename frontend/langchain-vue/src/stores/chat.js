@@ -124,8 +124,8 @@ export const useChatStore = defineStore('chat', () => {
    *
    * 仅收敛两入口逐字相同的公共字段（message/clientMessageId/chatHistory/mode/
    * useDeepThinking/streaming/sessionId/selectedKnowledgeBase(s)/providerId/modelName/
-   * specialParams/temperature/maxTokens）；入口差异字段（useTools/useMcp/attachmentIds/
-   * regenerate 等）由 overrides 传入，保持各自语义不变。
+   * specialParams/temperature/maxTokens）；入口差异字段（attachmentIds/regenerate 等）
+   * 由 overrides 传入，保持各自语义不变。
    *
    * @param {Object} params
    * @param {string} params.sessionId - 会话 ID
@@ -181,11 +181,9 @@ export const useChatStore = defineStore('chat', () => {
     const validation = validateSchema(ChatRequestSchema, {
       message,
       mode: currentMode.value,
-      useTools: options.useTools !== false,
       useWebSearch: options.useWebSearch || false,
       useKnowledgeBase: options.useKnowledgeBase || false,
       useDeepThinking: options.useDeepThinking || false,
-      useMcp: options.useMcp || false,
       selectedMcpServers: options.selectedMcpServers || null,
       selectedTools: options.selectedTools || null,
       selectedKnowledgeBase: selectedKnowledgeBaseId,
@@ -302,10 +300,8 @@ export const useChatStore = defineStore('chat', () => {
           chatHistory,
           selectedKnowledgeBaseId,
           overrides: {
-            useTools: options.useTools !== false,
             useWebSearch: options.useWebSearch || false,
             useKnowledgeBase: options.useKnowledgeBase || false,
-            useMcp: options.useMcp || false,
             selectedMcpServers: options.selectedMcpServers || null,
             selectedTools: options.selectedTools || null,
             attachmentIds: options.attachmentIds || [],
@@ -481,10 +477,8 @@ export const useChatStore = defineStore('chat', () => {
           chatHistory,
           selectedKnowledgeBaseId,
           overrides: {
-            useTools: true,
             useWebSearch: false,
             useKnowledgeBase: !!selectedKnowledgeBaseId,
-            useMcp: false,
             // 重新生成语义：复用已有消息对（user/assistant 消息 ID），后端不新建消息对
             regenerate: true,
             userMessageId: userMessage.backendId || userMessage.id,

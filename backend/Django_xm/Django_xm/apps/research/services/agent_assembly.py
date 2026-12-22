@@ -86,10 +86,14 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
     """
     from Django_xm.apps.agent_hub import AgentConfig, AgentType
     from Django_xm.apps.agent_hub import create as agent_hub_create
+    from Django_xm.apps.tools.tool_flags import resolve_tool_flags
+
+    # 统一真源：显式 use_tools=False 时整个研究 agent 不带任何工具
+    use_tools = resolve_tool_flags(params)
 
     # 1. 知识库检索工具
     retriever_tool = None
-    if params.get("enable_doc_analysis") and params.get("knowledge_base_ids") and user_id:
+    if use_tools and params.get("use_doc_analysis") and params.get("knowledge_base_ids") and user_id:
         try:
             from Django_xm.apps.knowledge.services.kb_tool_builder import (
                 build_kb_tool_for_research,
@@ -104,16 +108,17 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
 
     # 2. 额外工具（MCP / 自定义工具）
     extra_tools = []
-    if params.get("use_mcp") or params.get("selected_tools"):
+    use_mcp = bool(params.get("use_mcp")) or bool(params.get("selected_mcp_servers"))
+    if use_tools and (use_mcp or params.get("selected_tools")):
         try:
             from Django_xm.apps.ai_engine.capabilities import registry
 
             capabilities = registry.get_default_capabilities("deep_research")
             if "tool_injection" in capabilities:
                 tool_config = {
-                    "use_tools": True,
+                    "use_tools": use_tools,
                     "use_web_search": False,
-                    "use_mcp": params.get("use_mcp"),
+                    "use_mcp": use_mcp,
                     "selected_tools": params.get("selected_tools"),
                     "selected_mcp_servers": params.get("selected_mcp_servers"),
                     "user_id": user_id,
@@ -126,9 +131,9 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
                 from Django_xm.apps.tools import get_tools_for_request_async
 
                 extra_tools = await get_tools_for_request_async(
-                    use_tools=True,
+                    use_tools=use_tools,
                     use_web_search=False,
-                    use_mcp=params.get("use_mcp"),
+                    use_mcp=use_mcp,
                     selected_mcp_servers=params.get("selected_mcp_servers"),
                     selected_tools=params.get("selected_tools"),
                     user_id=user_id,
@@ -182,8 +187,8 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
     from Django_xm.apps.tools import get_tools_for_request_async as _get_tools_for_request
 
     tools = await _get_tools_for_request(
-        use_tools=True,
-        use_web_search=params.get("enable_web_search", True),
+        use_tools=use_tools,
+        use_web_search=params.get("use_web_search", True),
         use_mcp=False,  # MCP 工具由 extra_tools（用户选择类）单独加载
         user_id=user_id,
         tool_tier="standard",
@@ -200,9 +205,9 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
                 _names.add(_n)
 
     tool_config = {
-        "use_tools": True,
-        "use_web_search": params.get("enable_web_search", True),
-        "use_doc_analysis": params.get("enable_doc_analysis", False),
+        "use_tools": use_tools,
+        "use_web_search": params.get("use_web_search", True),
+        "use_doc_analysis": params.get("use_doc_analysis", False),
         "user_id": user_id,
     }
     # deep_research 业务默认物料注入（环 3 破除，spec 任务 4.3）：

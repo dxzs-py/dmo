@@ -17,7 +17,7 @@
             />
           </el-form-item>
           <el-form-item label="启用网络搜索">
-            <el-switch v-model="researchForm.enableWebSearch" />
+            <el-switch v-model="researchForm.useWebSearch" />
           </el-form-item>
           <el-form-item label="沙箱模式">
             <el-switch
@@ -356,7 +356,7 @@ const {
 
 const researchForm = reactive({
   query: '',
-  enableWebSearch: true,
+  useWebSearch: true,
   // 沙箱任务级开关（默认关闭；仅后端启用 sandbox_enabled 时可开启）
   enableSandbox: false,
   knowledgeBaseIds: [],
@@ -759,8 +759,8 @@ const {
       continueParentTask.value.taskId,
       {
         additionalQuery: formData.additionalQuery,
-        enableWebSearch: formData.enableWebSearch,
-        enableDocAnalysis: formData.knowledgeBaseIds.length > 0,
+        useWebSearch: formData.useWebSearch,
+        useDocAnalysis: formData.knowledgeBaseIds.length > 0,
         knowledgeBaseIds: formData.knowledgeBaseIds,
         useMcp: formData.useMcp,
         selectedMcpServers: formData.selectedMcpServers,

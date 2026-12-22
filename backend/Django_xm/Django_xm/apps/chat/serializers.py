@@ -55,7 +55,7 @@ class ChatRequestSerializer(serializers.Serializer):
     )
     chat_history = MessageSerializer(many=True, required=False, allow_null=True)
     mode = serializers.CharField(default="agent", max_length=50, help_text="对话模式标识")
-    use_tools = serializers.BooleanField(default=True, help_text="是否使用工具")
+    use_tools = serializers.BooleanField(required=False, allow_null=True, help_text="显式工具开关；不传时由后端按各工具信号推断")
     use_web_search = serializers.BooleanField(default=False, help_text="是否启用联网搜索")
     use_knowledge_base = serializers.BooleanField(default=False, help_text="是否启用知识库检索")
     use_deep_thinking = serializers.BooleanField(default=False, help_text="是否启用深度思考")

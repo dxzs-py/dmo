@@ -37,6 +37,7 @@ from Django_xm.apps.context_manager.services.termination_judge import (
     TerminationAction,
     TerminationSignal,
 )
+from Django_xm.common.agent_state_signals import COMPRESSION_DEGRADED_NOTICE
 from Django_xm.common.messages import content_to_str
 from Django_xm.common.token_estimator import TokenEstimator
 
@@ -162,7 +163,10 @@ class ContextManagerMiddleware(AgentMiddleware):
             f"上下文压缩触发: 压缩后 {len(new_messages)} 条消息 "
             f"（长期记忆 {len(long_term)} 条原样保留，摘要 1 条）"
         )
-        return {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new_messages]}
+        return {
+            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new_messages],
+            "degradation_signals": [{"message": COMPRESSION_DEGRADED_NOTICE}],
+        }
 
     async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
         """异步版本：委托官方中间件的原生异步摘要（不经 executor 兜底）"""
@@ -188,7 +192,10 @@ class ContextManagerMiddleware(AgentMiddleware):
             f"上下文压缩触发(异步): 压缩后 {len(new_messages)} 条消息 "
             f"（长期记忆 {len(long_term)} 条原样保留，摘要 1 条）"
         )
-        return {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new_messages]}
+        return {
+            "messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *new_messages],
+            "degradation_signals": [{"message": COMPRESSION_DEGRADED_NOTICE}],
+        }
 
     def _capture_system_prompt_tokens(self, request: ModelRequest) -> None:
         """捕获系统提示词 token（round3 2.10 全量预算口径；幂等估算，廉价）"""
@@ -553,8 +560,8 @@ class MemoryInjectionMiddleware(AgentMiddleware):
     factory 在模型调用时单独拼接，不在 request.messages 内，本中间件的合并
     不会挤占或重复 system prompt。
 
-    装配点：仅 chat agent（AgentService.create_agent_with_memory，use_checkpointer
-    分支）经 AgentConfig.middleware 显式栈接线；deep_research/子代理等其他
+    装配点：仅 chat agent（AgentService.create_agent_with_memory）经
+    AgentConfig.middleware 显式栈接线；deep_research/子代理等其他
     builder 链路不受影响。
     """
 

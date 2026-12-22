@@ -22,7 +22,7 @@ from typing import Any
 
 from Django_xm.apps.context_manager.config import context_settings
 from Django_xm.apps.context_manager.services.attention_guide import AttentionGuide
-from Django_xm.apps.context_manager.services.circuit_breaker import ContextCircuitBreaker
+from Django_xm.common.input_sanitizer import detect_injection, sanitize_user_input
 from Django_xm.apps.context_manager.services.compression import (
     EXTRACTED_DECISIONS_LIMIT,
     EXTRACTED_ENTITIES_LIMIT,
@@ -123,7 +123,6 @@ class ContextManager:
         self._token_budget_manager = TokenBudgetManager()
         self._attention_guide = AttentionGuide()
         self._context_pruner = ContextPruner()
-        self._circuit_breaker = ContextCircuitBreaker()
 
         if self.config.compression_enabled:
             model_limit = TokenEstimator.get_model_limit(self.config.model_name or "")
@@ -151,9 +150,6 @@ class ContextManager:
 
     def prune_messages(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Any]:
         return self._context_pruner.prune(messages)
-
-    def check_injection(self, text: str) -> bool:
-        return self._circuit_breaker.detect_injection(text)
 
     def allocate_budget(self, model_name: str) -> None:
         # checkpointer 路径复用会话级窗口（apply_context_window 已在会话开头
@@ -316,7 +312,7 @@ class ContextManager:
         if messages and isinstance(messages[0], BaseMessage):
             messages = self._messages_to_dicts(messages)
 
-        injection_detected = self._circuit_breaker.detect_injection(query)
+        injection_detected = detect_injection(query) is not None
         pruned_messages, prune_result = self._context_pruner.prune(messages)
 
         # 对 pruned_messages 标记长期记忆
@@ -443,7 +439,7 @@ class ContextManager:
             # system_content = get_injection_context（KG + 跨会话摘要）→ 动态记忆注入段
             self._token_budget_manager.record_usage("system_dynamic", TokenEstimator.estimate(system_content))
 
-        sanitized_query = self._circuit_breaker.sanitize_user_input(query)
+        sanitized_query = sanitize_user_input(query)
         builder.add_query(sanitized_query)
         self._token_budget_manager.record_usage("query", TokenEstimator.estimate(query))
 

@@ -652,8 +652,8 @@ class SessionManager:
                 "user_id": task.created_by_id,
                 "session_id": task.session_id,
                 "message_id": "",
-                "enable_web_search": task.enable_web_search,
-                "enable_doc_analysis": task.enable_doc_analysis,
+                "use_web_search": task.use_web_search,
+                "use_doc_analysis": task.use_doc_analysis,
                 "enable_sandbox": task.enable_sandbox,
                 "knowledge_base_ids": task.knowledge_base_ids,
                 "use_mcp": task.use_mcp,
@@ -717,14 +717,20 @@ class SessionManager:
             # → 扫描期剔除并收编，不重建幽灵执行器
             from Django_xm.apps.chat.models import ChatSession
 
-            existing_ids = set(
+            # 一次查询取 session_id + mode：既判定孤儿，又拿到恢复所需真实模式。
+            session_modes = dict(
                 ChatSession.objects.filter(session_id__in=sessions.keys()).values_list(
-                    "session_id", flat=True
+                    "session_id", "mode"
                 )
             )
+            existing_ids = set(session_modes)
             orphans = [sid for sid in sessions if sid not in existing_ids]
             for sid in orphans:
                 sessions.pop(sid)
+            # 恢复真实 mode：审批 extra 未存 mode，但会话记录有。硬编码 agent
+            # 会把 deep-research 会话恢复成 agent 编排，导致恢复轮工具集不一致。
+            for sid in sessions:
+                sessions[sid]["mode"] = session_modes[sid] or "agent"
             return sessions, orphans
 
         try:
@@ -765,12 +771,10 @@ class SessionManager:
                 "user_id": meta["user_id"],
                 **meta["tool_config"],
                 **meta["model_config"],
-                # chat 审批中断仅产生于 agent 模式聊天图（深研审批 source=
-                # deep_research 走研究链恢复、RAG 链无工具审批），恢复重入
-                # 的目标即该图的 checkpoint，故 mode 恒为 agent（B4 勘误：
-                # 缺该键曾致恢复会话在 chat_service data["mode"] 硬索引处
-                # KeyError 崩溃循环）
-                "mode": "agent",
+                # 恢复真实模式：从 ChatSession.mode 读取（审批 extra 未存 mode）。
+                # 聊天页 deep-research 模式也产出 source=chat 的审批，硬编码 agent
+                # 会让恢复轮走错编排分支。同时保证 mode 键存在（B4 勘误）。
+                "mode": meta["mode"],
                 # 恢复重入不发送新用户消息（graph_input 用 Command(resume)），
                 # 但 chat_message_builder.abuild_user_content 对 data["message"]
                 # 亦为硬索引契约，补空串满足同形状（置于展开后，配置键不覆盖）

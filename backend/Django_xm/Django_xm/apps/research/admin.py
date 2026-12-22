@@ -11,19 +11,19 @@ class ResearchTaskAdmin(admin.ModelAdmin):
         "status",
         "created_by",
         "research_depth",
-        "enable_web_search",
-        "enable_doc_analysis",
+        "use_web_search",
+        "use_doc_analysis",
         "created_at",
         "updated_at",
     ]
-    list_filter = ["status", "research_depth", "enable_web_search", "enable_doc_analysis", "created_at"]
+    list_filter = ["status", "research_depth", "use_web_search", "use_doc_analysis", "created_at"]
     search_fields = ["task_id", "query", "final_report"]
     ordering = ["-created_at"]
     readonly_fields = ["task_id", "created_at", "updated_at", "error_message"]
 
     fieldsets = (
         ("基本信息", {"fields": ("task_id", "query", "status", "research_depth")}),
-        ("配置选项", {"fields": ("enable_web_search", "enable_doc_analysis")}),
+        ("配置选项", {"fields": ("use_web_search", "use_doc_analysis")}),
         ("执行信息", {"fields": ("created_by", "created_at", "updated_at")}),
         ("结果", {"fields": ("final_report", "error_message")}),
     )

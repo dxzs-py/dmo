@@ -116,7 +116,6 @@ class InjectionDegradationTests(SimpleTestCase):
         data = self._run_deep_research(SimpleNamespace(name="retriever"))
 
         self.assertNotIn("_stream_degradation_events", data)
-        self.assertEqual(len(data.get("_retriever_tool_list", [])), 1)
         self.assertIsNotNone(data.get("_retriever_tool"))
 
 
@@ -179,7 +178,7 @@ class ModeHandlerYieldWiringTests(SimpleTestCase):
                 mock.patch.object(
                     ChatService,
                     "_tool_service",
-                    SimpleNamespace(get_deep_research_tools=mock.AsyncMock(return_value=[])),
+                    SimpleNamespace(get_tools=mock.AsyncMock(return_value=[])),
                     create=True,
                 ),
                 mock.patch.object(

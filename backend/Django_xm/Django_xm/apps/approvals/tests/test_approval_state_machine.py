@@ -607,13 +607,25 @@ class BuildApprovalExtraTests(TestCase):
         self.assertIsNot(extra, base)
 
     def test_empty_inputs_produce_only_config_defaults(self) -> None:
-        """全部可选参数为空：extra 仅含 tool_config / model_config 默认值。"""
+        """全部可选参数为空：extra 仅含 tool_config / model_config 默认值。
+
+        审批恢复需重建原工具集：data 为空（如 research 链传 None）时
+        use_tools 保持 True，只有显式 False 才关闭。
+        """
         extra = build_approval_extra({})
 
         self.assertEqual(set(extra.keys()), {"tool_config", "model_config"})
         self.assertIs(extra["tool_config"]["use_tools"], True)
         self.assertEqual(extra["tool_config"]["tool_tier"], "standard")
         self.assertIsNone(extra["model_config"]["provider_id"])
+
+        # 显式关闭仍生效（与空 data 的默认行为区分）
+        explicit_off = build_approval_extra({"use_tools": False})
+        self.assertIs(explicit_off["tool_config"]["use_tools"], False)
+
+        # research 链真实调用传 data=None：不得崩溃，且保持启用（恢复需重建工具集）
+        from_none = build_approval_extra(None)
+        self.assertIs(from_none["tool_config"]["use_tools"], True)
         self.assertIsNone(extra["model_config"]["temperature"])
 
 

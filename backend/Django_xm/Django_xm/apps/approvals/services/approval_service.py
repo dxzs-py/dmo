@@ -1278,17 +1278,24 @@ def build_approval_extra(
         extra.setdefault("message_id", message_id)
 
     # ── 工具配置（审批恢复时 ChatApprovalResume 重建 agent 的工具集）──
+    # 审批由工具调用触发，恢复时必须能重建原工具集：显式 use_tools=False 才关闭，
+    # 其余（含 data=None、空 dict）一律保留 True。这里不跑七信号真值表——审批
+    # 场景的"工具已启用"是先验事实，七信号判定属于请求入口的职责。
+    approval_data = data or {}
+    explicit_use_tools = approval_data.get("use_tools")
+    use_tools = bool(explicit_use_tools) if explicit_use_tools is not None else True
+
     extra.setdefault(
         "tool_config",
         {
-            "use_tools": data.get("use_tools", True),
-            "use_web_search": data.get("use_web_search", False),
-            "use_mcp": data.get("use_mcp", False),
-            "selected_mcp_servers": data.get("selected_mcp_servers"),
-            "selected_tools": data.get("selected_tools"),
-            "use_knowledge_base": data.get("use_knowledge_base", False),
-            "selected_knowledge_bases": data.get("selected_knowledge_bases", []),
-            "tool_tier": data.get("tool_tier", "standard"),
+            "use_tools": use_tools,
+            "use_web_search": approval_data.get("use_web_search", False),
+            "use_mcp": bool(approval_data.get("use_mcp", False)) or bool(approval_data.get("selected_mcp_servers")),
+            "selected_mcp_servers": approval_data.get("selected_mcp_servers"),
+            "selected_tools": approval_data.get("selected_tools"),
+            "use_knowledge_base": approval_data.get("use_knowledge_base", False),
+            "selected_knowledge_bases": approval_data.get("selected_knowledge_bases", []),
+            "tool_tier": approval_data.get("tool_tier", "standard"),
         },
     )
 
@@ -1296,12 +1303,12 @@ def build_approval_extra(
     extra.setdefault(
         "model_config",
         {
-            "provider_id": data.get("provider_id"),
-            "model_name": data.get("model_name"),
-            "use_deep_thinking": data.get("use_deep_thinking", False),
-            "special_params": data.get("special_params"),
-            "temperature": data.get("temperature"),
-            "max_tokens": data.get("max_tokens"),
+            "provider_id": approval_data.get("provider_id"),
+            "model_name": approval_data.get("model_name"),
+            "use_deep_thinking": approval_data.get("use_deep_thinking", False),
+            "special_params": approval_data.get("special_params"),
+            "temperature": approval_data.get("temperature"),
+            "max_tokens": approval_data.get("max_tokens"),
         },
     )
 

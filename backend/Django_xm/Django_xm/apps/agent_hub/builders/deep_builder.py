@@ -315,7 +315,7 @@ class DeepAgentBuilder:
         """解析深度研究 system_prompt（静态段）与易变注入文本（volatile 段）。
 
         职责：config.system_prompt 为 None 时构建默认 prompt（自定义时输出
-        续研上下文日志）；启用文档分析（enable_doc_analysis）时追加
+        续研上下文日志）；启用文档分析（use_doc_analysis）时追加
         doc_analysis_prompt_suffix 注入值（知识库检索引导，业务文案由
         research 组装方提供）；末尾无条件追加技能 L1 元数据清单
         （与 chat 同源，确保研究 agent 也能识别并调用技能）。
@@ -366,14 +366,14 @@ class DeepAgentBuilder:
         # （环 3 破除：suffix 业务文案经 AgentConfig.doc_analysis_prompt_suffix 注入，
         # 未注入时行为与"未启用文档分析"一致——不追加）
         tool_config = config.tool_config or {}
-        _enable_doc_analysis = tool_config.get("enable_doc_analysis") or tool_config.get("use_doc_analysis", False)
+        use_doc_analysis = bool(tool_config.get("use_doc_analysis", False))
         doc_suffix = getattr(config, "doc_analysis_prompt_suffix", None)
         has_doc_suffix = bool(doc_suffix) and doc_suffix[:30] in system_prompt
         logger.info(
             f"DeepBuilder tool_config check: "
-            f"enable_doc_analysis={_enable_doc_analysis}, has_suffix={has_doc_suffix}"
+            f"use_doc_analysis={use_doc_analysis}, has_suffix={has_doc_suffix}"
         )
-        if _enable_doc_analysis and doc_suffix and doc_suffix not in system_prompt:
+        if use_doc_analysis and doc_suffix and doc_suffix not in system_prompt:
             system_prompt += doc_suffix
             logger.info(f"DeepAgent system_prompt 已追加知识库文档分析引导 ({len(system_prompt)} 字符)")
 

@@ -622,7 +622,7 @@ class ResearchSessionExecutor(SessionExecutor):
             else []
         )
         parent_config = {
-            "use_web_search": bool(self.params.get("enable_web_search", True)),
+            "use_web_search": bool(self.params.get("use_web_search", True)),
             "use_mcp": self.params.get("use_mcp"),
             "user_id": self.user_id,
             "session_id": self.thread_id,

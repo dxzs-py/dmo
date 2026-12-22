@@ -40,8 +40,6 @@ def build_context_degradation_events(metadata: dict[str, Any]) -> list[dict[str,
 
 
 class ContextService:
-    CHECKPOINTER_ENABLED = True
-
     def __init__(
         self,
         user_id: int | None = None,
@@ -54,14 +52,13 @@ class ContextService:
         self._context_manager: ContextManager | None = None
         self._store = None
 
-        if self.CHECKPOINTER_ENABLED:
-            try:
-                from Django_xm.apps.ai_engine.services.checkpointer_factory import get_store
+        try:
+            from Django_xm.apps.ai_engine.services.checkpointer_factory import get_store
 
-                self._store = get_store()
-            except Exception:
-                # store 初始化失败时回退到 None，不影响 ContextManager 创建
-                logger.debug("get_store 初始化失败，使用 None", exc_info=True)
+            self._store = get_store()
+        except Exception:
+            # store 初始化失败时回退到 None，不影响 ContextManager 创建
+            logger.debug("get_store 初始化失败，使用 None", exc_info=True)
 
         try:
             from Django_xm.apps.context_manager.services.manager import create_context_manager
@@ -127,39 +124,6 @@ class ContextService:
                 "pruned": prune_result.pruned_count > 0,
                 "budget_over": [],
             }
-
-    def apply_context_engineering_for_checkpointer(
-        self,
-        user_message: str,
-        model_name: str | None = None,
-        mode: str = "agent",
-    ) -> dict[str, Any]:
-
-        metadata = {
-            "injection_detected": False,
-            "budget_over": [],
-            "pruned": False,
-        }
-
-        if self._context_manager is None:
-            return metadata
-
-        injection_detected = self._context_manager.check_injection(user_message)
-        if injection_detected:
-            # 1.5 真实语义：检测仅留痕，无隔离动作，用户输入原样进入模型上下文
-            # （旧日志"用户输入将被隔离"为假隔离表述）
-            logger.warning("检测到指令注入尝试（Checkpointer 模式，已留痕，未隔离）")
-            metadata["injection_detected"] = True
-
-        if model_name:
-            self._context_manager.allocate_budget(model_name)
-
-        return metadata
-
-    def check_injection(self, user_message: str) -> bool:
-        if self._context_manager is None:
-            return False
-        return self._context_manager.check_injection(user_message)
 
     def get_injection_context(self, query: str, session_id: str | None = None) -> str:
         """获取记忆注入上下文（A9：checkpointer 主链路接通）。
