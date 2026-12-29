@@ -2,6 +2,7 @@ import { useSessionStore } from '@/stores/session'
 import { getInterruptId } from '@/utils/messageOperations'
 import { logger } from '@/utils/logger'
 import { resolveApprovalExpiryMs } from './constants'
+import { getResearchStore } from './state'
 
 /**
  * 审批快照/历史恢复（ARCH-13 拆分）
@@ -82,13 +83,17 @@ export const createRestoreActions = (ctx) => {
     const state = approvalData.state || 'pending'
     const effectiveSessionId = sessionId || null
 
-    // 已处理/超时的审批：不加入 pendingApprovals（不需要用户操作），但更新 session store 的 UI 状态
+    // 已处理/超时的审批：不加入 pendingApprovals（不需要用户操作），但更新 UI 状态
     if (state === 'timeout' || state === 'approved' || state === 'rejected') {
       logger.info(`[ApprovalStore] restoreFromSSEHistory: 审批已终态(${state}), 更新 UI: ${toolCallId}`)
       if (effectiveSessionId) {
         const sessionStore = useSessionStore()
         sessionStore.updateToolCallApprovalState(effectiveSessionId, toolCallId, state)
         sessionStore.setApprovalToLastMessage(effectiveSessionId, { ...approvalData, state })
+      } else if (taskId) {
+        getResearchStore()
+          .then((rs) => rs.updateToolCallApprovalState(taskId, toolCallId, state))
+          .catch((e) => logger.warn('[ApprovalStore] 同步 researchStore 终态审批失败:', e))
       }
       return
     }
@@ -106,11 +111,17 @@ export const createRestoreActions = (ctx) => {
       expiresAt: resolveApprovalExpiryMs(approvalData.expiresAt, now),
     })
 
-    // 同步到 session store（聊天模块恢复时需要，确保消息中的审批 UI 可见）
+    // 同步 UI 状态：聊天关联场景写 session store；独立深研写 researchStore
+    // 的 toolCall.approval（否则新开页面 SSE 历史只进 pendingApprovals，工具卡缺
+    // approval 数据导致不渲染确认/拒绝面板）。
     if (effectiveSessionId) {
       const sessionStore = useSessionStore()
       sessionStore.setApprovalToToolCall(effectiveSessionId, toolCallId, { ...approvalData, state: 'pending' })
       sessionStore.setApprovalToLastMessage(effectiveSessionId, { ...approvalData, state: 'pending' })
+    } else if (taskId) {
+      getResearchStore()
+        .then((rs) => rs.setApprovalToToolCall(taskId, toolCallId, { ...approvalData, state: 'pending' }))
+        .catch((e) => logger.warn('[ApprovalStore] 同步 researchStore 待审批失败:', e))
     }
   }
 

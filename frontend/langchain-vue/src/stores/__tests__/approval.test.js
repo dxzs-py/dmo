@@ -543,6 +543,50 @@ describe('审批列表填充与去重（pendingApprovals Map）', () => {
     expect(logger.warn).toHaveBeenCalled()
   })
 
+  it('restoreFromSSEHistory：独立深研 pending 历史同步写入 researchStore toolCall.approval', async () => {
+    const store = useApprovalStore()
+    const researchStore = useResearchStore()
+    const sessionStore = useSessionStore()
+
+    store.restoreFromSSEHistory(
+      { interruptId: 'tc-ind-pending', toolName: 'write_file', state: 'pending' },
+      'task-ind-1',
+      null,
+    )
+    await flushMicrotasks()
+
+    expect(store.pendingApprovals.get('tc-ind-pending')).toMatchObject({
+      source: 'deep_research',
+      taskId: 'task-ind-1',
+      sessionId: null,
+    })
+    expect(researchStore.setApprovalToToolCall).toHaveBeenCalledWith(
+      'task-ind-1',
+      'tc-ind-pending',
+      expect.objectContaining({ state: 'pending', toolName: 'write_file' }),
+    )
+    expect(sessionStore.setApprovalToToolCall).not.toHaveBeenCalled()
+  })
+
+  it('restoreFromSSEHistory：独立深研终态历史更新 researchStore 状态且不入 pendingApprovals', async () => {
+    const store = useApprovalStore()
+    const researchStore = useResearchStore()
+
+    store.restoreFromSSEHistory(
+      { interruptId: 'tc-ind-approved', toolName: 'write_file', state: 'approved' },
+      'task-ind-2',
+      null,
+    )
+    await flushMicrotasks()
+
+    expect(store.pendingApprovals.size).toBe(0)
+    expect(researchStore.updateToolCallApprovalState).toHaveBeenCalledWith(
+      'task-ind-2',
+      'tc-ind-approved',
+      'approved',
+    )
+  })
+
   it('restoreFromSession：恢复 pending toolCalls，清理异会话旧条目，跳过非 pending', () => {
     const store = useApprovalStore()
     const sessionStore = useSessionStore()
