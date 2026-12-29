@@ -200,7 +200,7 @@ class ApprovalMiddleware(AgentMiddleware):
         )
 
     @staticmethod
-    def _extract_subagent_context(state: dict | None = None, runtime=None) -> dict | None:
+    def _extract_subagent_context(state: dict | None = None) -> dict | None:
         """提取子 agent 上下文（主/子判定 spec D1）。
 
         以 ``configurable.subagent_thread_id`` 非空作为子代理唯一判定：
@@ -217,7 +217,6 @@ class ApprovalMiddleware(AgentMiddleware):
 
         Args:
             state: 当前 agent state（aafter_model 参数）
-            runtime: 兼容旧调用（保留参数，实际不再依赖）
 
         Returns:
             dict | None: 子代理上下文字典；主 agent 返回 None
@@ -751,7 +750,7 @@ class ApprovalMiddleware(AgentMiddleware):
 
         # 提取 subagent_context（从 state + get_config 读取）
         # 用于子 agent 风险加权（assess_risk 的 subagent_context 参数）
-        subagent_context = self._extract_subagent_context(state, runtime)
+        subagent_context = self._extract_subagent_context(state)
 
         # 3.5 审批幂等 + 已决断映射：恢复场景下，checkpoint 旧 AIMessage.tool_calls
         # 中的 tool_call 可能已在上一轮决断：

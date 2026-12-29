@@ -243,27 +243,8 @@ async def get_mcp_tools(
         return []
 
 
-def get_server_info_list() -> list[dict[str, Any]]:
-    servers = _get_mcp_servers_config()
-    info = []
-    for srv in servers:
-        entry = {
-            "name": srv.get("name", "unknown"),
-            "transport": srv.get("transport", "sse"),
-            "description": srv.get("description", ""),
-            "enabled": srv.get("enabled", True),
-        }
-        if srv.get("transport") == "stdio":
-            entry["command"] = srv.get("command", "")
-        else:
-            entry["url"] = srv.get("url", "")
-        info.append(entry)
-    return info
-
-
 __all__ = [
     "_get_mcp_servers_config",
     "get_mcp_tools",
-    "get_server_info_list",
     "is_mcp_available",
 ]

@@ -52,7 +52,7 @@ def _scored_store(score_semantics="similarity"):
 def _similarity_retriever(store, invoke_docs=None):
     """纯 similarity VectorStoreRetriever 形态桩（鸭子三要素齐备）。"""
     retriever = mock.MagicMock(name="retriever")
-    retriever.vector_store = store
+    retriever.vectorstore = store
     retriever.search_type = "similarity"
     retriever.search_kwargs = {"k": 7}
     retriever.invoke.return_value = invoke_docs if invoke_docs is not None else []
@@ -84,7 +84,7 @@ class WithScoresPathTests(SimpleTestCase):
         # 统一打分内核收到 store 自声明的语义；k 取自 search_kwargs；
         # 3.2：阈值来自 settings.rag_score_threshold（setUp 锁定为 0.7）
         search_scored.assert_called_once_with(
-            retriever.vector_store, "q", k=7, score_threshold=0.7, score_semantics="similarity"
+            retriever.vectorstore, "q", k=7, score_threshold=0.7, score_semantics="similarity"
         )
         # 纯 similarity 带分路径检索次数等价：不回退 invoke（无二次检索）
         retriever.invoke.assert_not_called()
@@ -102,7 +102,7 @@ class WithScoresPathTests(SimpleTestCase):
             )
 
         search_scored.assert_called_once_with(
-            retriever.vector_store, "q", k=7, score_threshold=0.7, score_semantics="distance"
+            retriever.vectorstore, "q", k=7, score_threshold=0.7, score_semantics="distance"
         )
         self.assertEqual(docs[0].metadata["score"], 0.5)
 
@@ -133,7 +133,7 @@ class WithScoresPathTests(SimpleTestCase):
         retriever.invoke.assert_called_once_with("q")
 
     def test_non_vectorstore_retriever_keeps_invoke(self):
-        """无 vector_store 属性的检索器（MultiQuery/Compression 包装）：保持 invoke。"""
+        """无 vectorstore 属性的检索器（MultiQuery/Compression 包装）：保持 invoke。"""
 
         class _InvokeOnlyRetriever:
             search_type = "default"

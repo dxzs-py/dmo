@@ -29,9 +29,6 @@ logger = get_logger(__name__)
 # Store 分 key 布局（A13：namespace 内按实体/关系分 key，替代旧版单 key 全图整存整取）
 _KG_ENTITY_KEY_PREFIX = "entity:"
 _KG_RELATION_KEY_PREFIX = "relation:"
-# 旧版单 key 全图快照（只读兼容；仅当命名空间内不存在任何分 key 条目时读取，
-# 避免升级前旧快照在升级后复活脏数据。新写入一律走分 key，不再回写旧 key）
-_KG_LEGACY_KEY = "graph"
 # LangGraph Store.search 默认 limit=10，必须显式传大值，否则全图读取被截断
 _KG_SEARCH_LIMIT = 1000
 
@@ -326,9 +323,6 @@ class KnowledgeGraphStore:
     存储布局（namespace=(str(user_id), "knowledge_graph")）：
     - "entity:{name}":  {"entity": Entity.to_dict()}
     - "relation:{key}": {"relation": Relation.to_dict()}（key = source|type|target）
-    - "graph":          旧版单 key 全图快照，只读兼容：仅当命名空间内不存在任何
-                        分 key 条目时读取（避免升级前旧快照在升级后复活脏数据）；
-                        新写入一律走分 key，不回写旧 key，存量随首次更新自然切换。
 
     4.6：图缓存为模块级共享（_KG_GRAPH_CACHE，按 user 键 + TTL + 锁），实例可
     每请求新建而不丢失缓存收益。
@@ -436,7 +430,7 @@ class KnowledgeGraphStore:
             for item in store.search(namespace, limit=_KG_SEARCH_LIMIT):
                 data = item.value if hasattr(item, "value") else item
                 key = item.key if hasattr(item, "key") else ""
-                if not isinstance(data, dict) or key == _KG_LEGACY_KEY:
+                if not isinstance(data, dict):
                     continue
                 if key.startswith(_KG_ENTITY_KEY_PREFIX) and isinstance(data.get("entity"), dict):
                     name = key[len(_KG_ENTITY_KEY_PREFIX):]
@@ -457,18 +451,6 @@ class KnowledgeGraphStore:
             with _KG_GRAPH_CACHE_LOCK:
                 _KG_GRAPH_CACHE[cache_key] = graph_data
             return self._deserialize_graph(graph_data)
-
-        # 分 key 条目为空：回读旧版单 key 快照（升级兼容，只读；见类 docstring）
-        try:
-            item = store.get(namespace, _KG_LEGACY_KEY)
-            if item and hasattr(item, "value") and isinstance(item.value, dict):
-                legacy_data = item.value
-                legacy_data.setdefault("loaded_at", time.time())
-                with _KG_GRAPH_CACHE_LOCK:
-                    _KG_GRAPH_CACHE[cache_key] = legacy_data
-                return self._deserialize_graph(legacy_data)
-        except Exception:
-            logger.exception("从 Store 加载旧版知识图谱快照失败")
 
         # 4.6：空图同样入缓存（TTL 兜底跨进程写入的可见性延迟），
         # 避免尚无图谱数据的用户每轮对话都触发 store.search 全量拉取
@@ -543,7 +525,7 @@ class KnowledgeGraphStore:
         return entities, relations
 
     def clear(self, user_id: int) -> bool:
-        """清除该用户全部知识图谱数据（分 key 条目 + 旧版单 key 快照 + 进程级图缓存）"""
+        """清除该用户全部知识图谱数据（分 key 条目 + 进程级图缓存）"""
         clear_graph_cache(user_id)
 
         store = self._ensure_store()

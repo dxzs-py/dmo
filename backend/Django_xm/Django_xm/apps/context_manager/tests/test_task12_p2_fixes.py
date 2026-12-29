@@ -5,7 +5,7 @@
 - A12：trim_messages_to_budget 最终裁剪兜底（保护 system/pinned/long_term 与最近 N 条，
   BudgetTrimResult.trimmed 标记）+ TokenEstimator 未知模型窗口告警；
 - A13：KnowledgeGraphStore 空/空白 query 直接返回空上下文；分 key 存储布局
-  （entity:/relation: 前缀 + merge 仅写增量 + 旧版单 key 快照只读兼容）；
+  （entity:/relation: 前缀 + merge 仅写增量）；
 - A14：_merge_unique_values 新值优先 + 超限保序淘汰尾部；
 - A11：preserve_tool_results 接线（role=tool 消息不截断进摘要输入）。
 
@@ -276,7 +276,7 @@ class KnowledgeGraphStoreTests(unittest.TestCase):
         namespace_items = store._store.items[(str(1), "knowledge_graph")]
         self.assertIn(f"{_KG_ENTITY_KEY_PREFIX}python", namespace_items)
         self.assertIn(f"{_KG_ENTITY_KEY_PREFIX}django", namespace_items)
-        self.assertNotIn("graph", namespace_items)  # 新写入不再落旧版单 key
+        self.assertNotIn("graph", namespace_items)  # 不落旧版单 key
 
     def test_merge_only_writes_delta(self):
         store = self._make_store()
@@ -290,28 +290,6 @@ class KnowledgeGraphStoreTests(unittest.TestCase):
         self.assertEqual(store._store.put_count - first_put_count, 1)
         entities, _ = store.load_graph(1)
         self.assertEqual({e.name for e in entities}, {"python", "django"})
-
-    def test_legacy_snapshot_read_compat(self):
-        """旧版单 key 快照在无分 key 条目时仍可读（存量兼容）；有分 key 时不读旧快照。"""
-        fake_store = self._FakeStore()
-        legacy_data = {
-            "entities": {"python": self._make_entity("python").to_dict()},
-            "relations": {},
-            "updated_at": 1.0,
-        }
-        fake_store.put((str(1), "knowledge_graph"), "graph", legacy_data)
-        store = KnowledgeGraphStore(store=fake_store)
-
-        entities, _ = store.load_graph(1)
-        self.assertEqual([e.name for e in entities], ["python"])
-
-        # 有分 key 条目后，旧快照不再参与（新实例冷加载验证，避免进程缓存干扰）
-        clear_graph_cache()
-        store.merge_graph(1, [self._make_entity("vue")], [])
-        fresh_store = KnowledgeGraphStore(store=fake_store)
-        clear_graph_cache()  # 冷加载：模块级缓存清空后从 Store 重建
-        entities, _ = fresh_store.load_graph(1)
-        self.assertEqual({e.name for e in entities}, {"vue"})
 
 
 class MergeUniqueValuesTests(unittest.TestCase):

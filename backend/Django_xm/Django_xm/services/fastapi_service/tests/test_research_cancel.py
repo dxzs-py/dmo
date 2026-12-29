@@ -103,7 +103,9 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch.object(SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
-                    mock.patch.object(ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
+                    mock.patch.object(
+                        ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock
+                    )
                 )
                 stack.enter_context(
                     mock.patch.object(SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock)
@@ -167,7 +169,9 @@ class TestResearchCancelFinalization(unittest.TestCase):
                     mock.patch.object(SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock)
                 )
                 stack.enter_context(
-                    mock.patch.object(ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock)
+                    mock.patch.object(
+                        ResearchSessionExecutor, "_persist_research_progress", new_callable=mock.AsyncMock
+                    )
                 )
                 stack.enter_context(
                     mock.patch.object(SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock)

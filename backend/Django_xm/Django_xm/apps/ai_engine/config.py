@@ -577,10 +577,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             {"name": "gpt-4-turbo", "capabilities": ["tool_calling", "streaming"]},
         ],
         "default_model": "gpt-4o-mini",
-        "api_key_env": "OPENAI_API_KEY",
         "api_key_attr": "openai_api_key",
         "base_url_attr": "openai_api_base",
-        "model_attr": "openai_model",
         "special_params": {},
         "presets": {
             "default": {
@@ -618,10 +616,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             {"name": "deepseek-v4-pro", "capabilities": ["tool_calling", "deep_thinking", "streaming"]},
         ],
         "default_model": "deepseek-v4-flash",
-        "api_key_env": "DEEPSEEK_API_KEY",
         "api_key_attr": "deepseek_api_key",
         "base_url_attr": "deepseek_api_base",
-        "model_attr": "deepseek_model",
         "special_params": {
             "thinking": {
                 "type": "toggle",
@@ -653,10 +649,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             {"name": "llama-3.3-70b-versatile", "capabilities": ["tool_calling", "streaming"]},
         ],
         "default_model": "llama-3.3-70b-versatile",
-        "api_key_env": "GROQ_API_KEY",
         "api_key_attr": "groq_api_key",
         "base_url_attr": None,
-        "model_attr": "groq_model",
         "special_params": {},
         "presets": {},
     },
@@ -668,10 +662,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             {"name": "ernie-3.5-8k", "capabilities": ["tool_calling", "streaming"]},
         ],
         "default_model": "ernie-3.5-8k",
-        "api_key_env": "BAIDU_QIANFAN_API_KEY",
         "api_key_attr": "baidu_qianfan_api_key",
         "base_url_attr": "baidu_qianfan_api_base",
-        "model_attr": "baidu_qianfan_model",
         "special_params": {},
         "presets": {},
     },
@@ -684,10 +676,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
             {"name": "claude-3-5-haiku-20241022", "capabilities": ["tool_calling", "streaming"]},
         ],
         "default_model": "claude-sonnet-4-20250514",
-        "api_key_env": "ANTHROPIC_API_KEY",
         "api_key_attr": "anthropic_api_key",
         "base_url_attr": None,
-        "model_attr": None,
         "special_params": {},
         "presets": {
             "anthropic_default": {
@@ -721,10 +711,8 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         ],
         "default_model": "qwen3:8b",
         # Ollama 无 api_key，标记 None 触发"本地可用"分支
-        "api_key_env": None,
         "api_key_attr": None,
         "base_url_attr": "ollama_base_url",
-        "model_attr": "ollama_model",
         "special_params": {},
         "presets": {
             "ollama_default": {

@@ -191,9 +191,10 @@ class HelperModelCrossLoopTests(unittest.TestCase):
             mock.patch.object(llm_factory, "get_rate_limiter", return_value=None),
             mock.patch.object(llm_factory, "get_system_default_chat_model", return_value=None),
             mock.patch.object(llm_factory.settings, "openai_api_key", "test-openai-key"),
-            mock.patch("Django_xm.apps.ai_engine.models.SystemConfig.get_value", return_value={}),
-            mock.patch("django.conf.settings.AI_HELPER_MODEL_PROVIDER", "openai", create=True),
-            mock.patch("django.conf.settings.AI_HELPER_MODEL_NAME", "gpt-fake", create=True),
+            mock.patch(
+                "Django_xm.apps.ai_engine.models.SystemConfig.get_value",
+                return_value={"provider_id": "openai", "model_name": "gpt-fake"},
+            ),
         ]
         for p in patches:
             p.start()

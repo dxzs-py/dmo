@@ -32,13 +32,15 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from Django_xm.apps.agent_hub.builders.subagent_support import (
-    MAX_AGENT_DEPTH,
     SubAgentContentMiddleware,
     SubAgentNestingMiddleware,
     SubAgentToolEventMiddleware,
     _build_depth_blocked_message,
     _extract_nesting_from_state,
 )
+from Django_xm.common.agent_limits import get_max_agent_depth
+
+MAX_AGENT_DEPTH = get_max_agent_depth()
 
 
 def _patch_env(

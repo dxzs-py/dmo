@@ -98,14 +98,14 @@ class IndexPermissionFilterTests(TestCase):
         store_type = self.manager._detect_store_type(f"user_{self.owner.id}_kb-own", user_id=self.owner.id)
         self.assertEqual(store_type, "pgvector")
 
-    def test_legacy_null_user_row_accessible_to_prefix_owner(self):
-        """遗留无主行（user=NULL）：前缀匹配用户仍可访问（升级兼容语义）。"""
-        legacy = IndexMetadata.objects.create(user=None, name=f"user_{self.owner.id}_legacy", num_documents=1)
+    def test_null_user_row_not_accessible_to_prefix_owner(self):
+        """无主行（user=NULL）：前缀匹配用户不可访问（归属过滤仅认 user 归属）。"""
+        orphan = IndexMetadata.objects.create(user=None, name=f"user_{self.owner.id}_orphan", num_documents=1)
         try:
-            self.assertTrue(self.manager.index_exists(f"user_{self.owner.id}_legacy", user_id=self.owner.id))
-            self.assertIsNotNone(self.manager.load_metadata(f"user_{self.owner.id}_legacy", user_id=self.owner.id))
+            self.assertFalse(self.manager.index_exists(f"user_{self.owner.id}_orphan", user_id=self.owner.id))
+            self.assertIsNone(self.manager.load_metadata(f"user_{self.owner.id}_orphan", user_id=self.owner.id))
         finally:
-            legacy.delete()
+            orphan.delete()
 
     def test_none_user_id_keeps_trusted_path(self):
         """user_id=None（系统内部可信路径）：行为与修复前一致，不做归属过滤。"""

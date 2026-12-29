@@ -113,14 +113,6 @@ class AIProvider(models.Model):
     label = models.CharField(max_length=100, verbose_name="显示名称")
     icon = models.CharField(max_length=10, default="", blank=True, verbose_name="图标")
     default_model = models.CharField(max_length=100, default="", verbose_name="默认模型名")
-    api_key_env = models.CharField(
-        max_length=100,
-        default="",
-        blank=True,
-        null=True,
-        verbose_name="API Key 环境变量名",
-        help_text="如 OPENAI_API_KEY，本地 provider 留空",
-    )
     api_key_attr = models.CharField(
         max_length=100,
         default="",
@@ -131,9 +123,6 @@ class AIProvider(models.Model):
     )
     base_url_attr = models.CharField(
         max_length=100, default="", blank=True, null=True, verbose_name="Base URL settings 属性名"
-    )
-    model_attr = models.CharField(
-        max_length=100, default="", blank=True, null=True, verbose_name="模型名 settings 属性名"
     )
     special_params = models.JSONField(
         default=dict, blank=True, verbose_name="特殊参数配置", help_text="DeepSeek thinking/reasoning_effort 等"

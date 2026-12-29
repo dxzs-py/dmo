@@ -28,10 +28,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient, APIRequestFactory
 
 from Django_xm.apps.core.throttling import (
-    AnonymousRateThrottle,
     MetaRateThrottle,
-    SensitiveOperationRateThrottle,
-    UserRateThrottle,
 )
 from Django_xm.apps.tools import views_mcp
 from Django_xm.apps.tools.models import CustomTool, ToolCategory
@@ -305,8 +302,9 @@ class SkillViewTests(ToolsRestTestBase):
 
     def test_get_skills_returns_l1_items(self):
         with mock.patch("Django_xm.apps.tools.skills.manifest.get_discovery_result") as mock_disc:
-            from Django_xm.apps.tools.skills.discovery import DiscoveryResult, SkillMetadata
             from pathlib import Path
+
+            from Django_xm.apps.tools.skills.discovery import DiscoveryResult, SkillMetadata
 
             mock_disc.return_value = DiscoveryResult(
                 skills=[SkillMetadata("demo", "演示技能", "system", Path("/tmp/demo/SKILL.md"))],
@@ -374,25 +372,6 @@ class SkillDetailViewTests(ToolsRestTestBase):
             mock_cls.return_value.uninstall_skill_package.return_value = (False, "未找到")
             resp = self.client.delete(f"{TOOLS_URL}skills/missing/")
         self.assertEqual(resp.status_code, 400)
-
-
-class SkillDebugViewTests(ToolsRestTestBase):
-    """调试端点：返回完整元数据与告警。"""
-
-    def test_debug_returns_manifest_items(self):
-        with mock.patch("Django_xm.apps.tools.skills.manifest.get_discovery_result") as mock_disc:
-            from Django_xm.apps.tools.skills.discovery import DiscoveryResult, SkillMetadata
-            from pathlib import Path
-
-            mock_disc.return_value = DiscoveryResult(
-                skills=[SkillMetadata("demo", "描述", "user", Path("/tmp/demo/SKILL.md"), context="fork")],
-                warnings=["跳过坏技能"],
-            )
-            resp = self.client.get(f"{TOOLS_URL}skills/debug/")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        body = resp.json()["data"]
-        self.assertEqual(body["skills"][0]["context"], "fork")
-        self.assertEqual(body["warnings"], ["跳过坏技能"])
 
 
 class ThrottleClassTests(ToolsRestTestBase):

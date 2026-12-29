@@ -17,7 +17,6 @@
 """
 
 import os
-from types import SimpleNamespace
 from unittest import mock
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Django_xm.settings.test")
@@ -63,13 +62,7 @@ FAKE_SYSTEM_SERVERS = [
 
 
 class McpSecurityTestBase:
-    """公共 setUp：普通用户 + staff 用户 + 认证客户端 + general 分类。
-
-    同时被 TestCase 与 TransactionTestCase 子类复用：加载链测试
-    （StdioLoadIsolationTests）必须用 TransactionTestCase——_fetch_mcp_tools
-    内的 sync_to_async 在 asgiref 共享工作线程执行 ORM 查询，该线程连接
-    读不到 TestCase 事务内未提交的数据。
-    """
+    """公共 setUp：普通用户 + staff 用户 + 认证客户端 + general 分类。"""
 
     def setUp(self):
         self.client = APIClient()
@@ -258,54 +251,6 @@ class StdioLoadIsolationTests(McpSecurityTestBase, TransactionTestCase):
         ) as mock_resolve:
             views_mcp._get_merged_mcp_servers(user=self.staff)
             mock_resolve.assert_called_once_with(self.staff.id, exclude_user_stdio=False)
-
-    def test_fetch_mcp_tools_loads_only_system_stdio_for_normal_user(self):
-        """GET /tools/mcp 加载链：普通用户 stdio 调用仅来自系统级（用户自建 u-stdio 不触发）。"""
-        self._create_user_servers(self.user)
-        fake_tool = SimpleNamespace(name="tool-a", description="demo")
-        with (
-            self._patch_system_servers(),
-            patch("Django_xm.apps.tools.mcp.is_mcp_available", return_value=True),
-            patch(
-                "Django_xm.apps.tools.mcp.get_mcp_tools",
-                new_callable=AsyncMock,
-                return_value=[fake_tool],
-            ) as mock_get,
-        ):
-            data = run_async(views_mcp._fetch_mcp_tools(user=self.user))
-
-        self.assertTrue(data["available"])
-        stdio_calls = [c for c in mock_get.call_args_list if c.kwargs.get("transport") == "stdio"]
-        # 仅系统级 sys-stdio 触发一次 stdio 调用（用户自建 u-stdio 被跳过），
-        # 且 command 来自系统级可信配置
-        self.assertEqual(len(stdio_calls), 1)
-        self.assertEqual(stdio_calls[0].kwargs.get("server_name"), "sys-stdio")
-        self.assertEqual(stdio_calls[0].kwargs.get("command"), "npx")
-        transports = [c.kwargs.get("transport") for c in mock_get.call_args_list]
-        self.assertIn("sse", transports)
-        self.assertIn("http", transports)
-        tool_servers = {t["server"] for t in data["tools"]}
-        self.assertEqual(tool_servers, {"sys-stdio", "sys-http", "u-sse"})
-
-    def test_fetch_mcp_tools_calls_stdio_for_staff(self):
-        """GET /tools/mcp 加载链：staff 用户保留全部 stdio 调用（系统级 + 用户级）。"""
-        self._create_user_servers(self.staff)
-        fake_tool = SimpleNamespace(name="tool-a", description="demo")
-        with (
-            self._patch_system_servers(),
-            patch("Django_xm.apps.tools.mcp.is_mcp_available", return_value=True),
-            patch(
-                "Django_xm.apps.tools.mcp.get_mcp_tools",
-                new_callable=AsyncMock,
-                return_value=[fake_tool],
-            ) as mock_get,
-        ):
-            data = run_async(views_mcp._fetch_mcp_tools(user=self.staff))
-
-        stdio_calls = [c for c in mock_get.call_args_list if c.kwargs.get("transport") == "stdio"]
-        self.assertEqual(len(stdio_calls), 2)  # sys-stdio + u-stdio
-        self.assertTrue(all(c.kwargs.get("command") for c in stdio_calls))
-        self.assertTrue(data["tools"])
 
     def test_get_available_tools_keeps_system_stdio_for_normal_user(self):
         """Agent 工具加载链：普通用户白名单含系统级 stdio，不含用户自建 stdio。"""

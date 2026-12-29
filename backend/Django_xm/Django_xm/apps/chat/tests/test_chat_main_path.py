@@ -37,8 +37,8 @@ class FailFastClassificationTests(unittest.TestCase):
         self.assertFalse(error.recoverable)
 
     def test_agent_creation_error_is_reexported_by_agent_hub(self):
-        from Django_xm.apps.ai_engine.services.exceptions import AgentCreationError as ACE
         from Django_xm.apps.agent_hub.exceptions import AgentCreationError as ACE2
+        from Django_xm.apps.ai_engine.services.exceptions import AgentCreationError as ACE
 
         self.assertIs(ACE, ACE2)
 

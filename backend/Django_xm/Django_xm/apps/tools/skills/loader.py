@@ -17,8 +17,6 @@ import uuid
 import zipfile
 from pathlib import Path
 
-import yaml
-
 from Django_xm.apps.tools.skills.discovery import (
     SkillMetadata,
     _parse_frontmatter,

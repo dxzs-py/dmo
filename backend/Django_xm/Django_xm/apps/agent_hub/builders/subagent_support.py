@@ -32,7 +32,7 @@ deepagents 0.7.5 升级后，原 ``subagent_patch.py`` 的 monkey-patch 机制�
 
 最大嵌套深度（Task 1）：
 - deepagents inline subagent 链路与 ``spawn_sub_agent`` 链路共用同一
-  深度上限（apps/tools/langchain/agent_context.py 的 get_max_agent_depth()，
+  深度上限（``common.agent_limits.get_max_agent_depth()``，
   配置源 settings.AGENT_MAX_DEPTH，默认 3；语义：主=0/子=1/孙=2/曾孙=3）。
 - ``SubAgentNestingMiddleware.before_model`` 读取适配器写入的绝对深度，
   超过深度上限（``get_max_agent_depth()``）时写入 ``subagent_depth_blocked=True`` 标记（不抛异常）；
@@ -57,17 +57,13 @@ from langchain.agents.middleware import AgentMiddleware
 from langgraph.config import get_config
 from langgraph.errors import GraphInterrupt
 
-from Django_xm.apps.tools.langchain.agent_context import MAX_AGENT_DEPTH, get_max_agent_depth
-
-# MAX_AGENT_DEPTH 仅为兼容既有 import（tests.test_subagent_nesting）保留 re-export，
-# 运行时深度判断统一调用 get_max_agent_depth()（支持 settings.AGENT_MAX_DEPTH 配置）。
-_ = MAX_AGENT_DEPTH
+from Django_xm.common.agent_limits import get_max_agent_depth
 
 logger = logging.getLogger(__name__)
 
 
 def _build_depth_blocked_message(current_depth: int) -> str:
-    """构造子代理嵌套深度超限错误消息（与 agent_context.is_max_depth_reached 语义一致）。"""
+    """构造子代理嵌套深度超限错误消息。"""
     max_depth = get_max_agent_depth()
     return (
         f"已达到最大子代理嵌套深度({max_depth})，当前深度={current_depth}。"
@@ -84,7 +80,7 @@ class SubAgentNestingState(TypedDict, total=False):
         subagent_risk_ceiling: 子 agent 角色风险上限（RiskLevel 字符串值）
         subagent_description: 子 agent 角色描述（任务目标，取自 subagent_runtime.registry，
             供前端组头展示）
-        subagent_depth_blocked: 深度超限标记（True=超过 MAX_AGENT_DEPTH，
+        subagent_depth_blocked: 深度超限标记（True=超过 get_max_agent_depth()，
             由 wrap_model_call / awrap_model_call 拦截模型调用）
     """
 
@@ -201,8 +197,8 @@ class SubAgentNestingMiddleware(AgentMiddleware):
         默认 3；主=0/子=1/孙=2/曾孙=3）时写入
         ``subagent_depth_blocked=True`` 标记（不抛异常，避免经 ToolNode 冒泡
         破坏主 agent 执行流）。随后 wrap_model_call / awrap_model_call 检查该
-        标记拦截模型调用并返回明确错误，与 agent_context.is_max_depth_reached
-        分支语义一致（主 agent 收到含当前/最大深度的错误后调整策略继续）。
+        标记拦截模型调用并返回明确错误（主 agent 收到含当前/最大深度的错误后
+        调整策略继续）。
         """
         configurable = _read_configurable()
         subagent_thread_id = configurable.get("subagent_thread_id") or ""

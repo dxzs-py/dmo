@@ -14,7 +14,8 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -60,7 +61,8 @@ class TurnExtraction(BaseModel):
 _EXTRACTION_PROMPT = """你是长期记忆抽取器。从下面这一轮对话中，挑出**下次对话时可能改变回答**的事实。
 
 只输出一个 JSON 对象，不要任何其他文字、说明或代码块标记。格式：
-{{"facts": [{{"kind": "preference", "content": "完整句子", "evidence": "原文片段", "tags": ["关键词"], "confidence": 0.9}}]}}
+{{"facts": [{{"kind": "preference", "content": "完整句子", "evidence": "原文片段",
+"tags": ["关键词"], "confidence": 0.9}}]}}
 kind 只能取：preference / decision / project_fact / terminology / correction / constraint。
 没有值得记的内容时输出 {{"facts": []}}。
 

@@ -331,9 +331,7 @@ def self_heal_expired_approvals(source: str, source_id: str, graph_interrupt_id:
     Returns:
         int: 自愈终态化数量
     """
-    from datetime import UTC, datetime, timedelta
-
-    from django.db.models import Q
+    from datetime import UTC, datetime
 
     from Django_xm.apps.approvals.services.approval_service import timeout_approval
 
@@ -344,12 +342,8 @@ def self_heal_expired_approvals(source: str, source_id: str, graph_interrupt_id:
             source_id=source_id,
             extra__graph_interrupt_id=graph_interrupt_id,
             state=Approval.State.PENDING,
-        )
-        .filter(
-            Q(expires_at__lt=now)
-            | Q(expires_at__isnull=True, created_at__lt=now - timedelta(seconds=300))
-        )
-        .values_list("interrupt_id", flat=True)
+            expires_at__lt=now,
+        ).values_list("interrupt_id", flat=True)
     )
     for interrupt_id in expired_ids:
         timeout_approval(interrupt_id, dispatch_resume=False)

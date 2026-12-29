@@ -8,7 +8,6 @@ from typing import TypedDict
 
 from langchain.agents.middleware import AgentState
 
-
 COMPRESSION_DEGRADED_NOTICE = "上下文过长，已自动压缩早期消息，部分细节可能丢失"
 
 

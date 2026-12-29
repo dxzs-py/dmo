@@ -82,7 +82,9 @@ class SkillUsageTests(TestCase):
         self.assertEqual(get_invocation_counts_sync(None), {})
 
     def test_query_failure_degrades_empty(self):
-        with mock.patch("Django_xm.apps.tools.models.SkillInvocation.objects.filter", side_effect=RuntimeError("db down")):
+        with mock.patch(
+            "Django_xm.apps.tools.models.SkillInvocation.objects.filter", side_effect=RuntimeError("db down")
+        ):
             self.assertEqual(get_invocation_counts_sync(7), {})
 
 

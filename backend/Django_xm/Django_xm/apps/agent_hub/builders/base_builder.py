@@ -45,7 +45,9 @@ class BaseAgentBuilder:
             except Exception:
                 import logging
 
-                logging.getLogger(__name__).warning("挂载 SkillPathsMiddleware 失败，降级为无 paths 激活", exc_info=True)
+                logging.getLogger(__name__).warning(
+                    "挂载 SkillPathsMiddleware 失败，降级为无 paths 激活", exc_info=True
+                )
 
         # 显式注入 ApprovalMiddleware（与 deep_builder 共用 ensure_approval_middleware）
         # 审批机制是核心安全能力，应对所有有工具的 agent 强制启用，与 chat/deep_research/learning 三模块统一

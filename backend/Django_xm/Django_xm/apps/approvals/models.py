@@ -48,7 +48,6 @@ class Approval(models.Model):
     state = models.CharField(max_length=32, choices=State.choices, default=State.PENDING)
     user_input = models.TextField(null=True, blank=True)
     # 审批归属用户（根本性越权修复：替代通过 chat_session/source_id 跨表反查）
-    # 历史数据通过 00XX_add_user_field 迁移回填；剩余 NULL 数据走 _user_owns_approval 三路 fallback
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

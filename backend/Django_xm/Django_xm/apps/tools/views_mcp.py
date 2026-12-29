@@ -1,14 +1,12 @@
 import logging
 import os
 
-from asgiref.sync import sync_to_async
 from drf_spectacular.utils import extend_schema
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from Django_xm.apps.core.throttling import MetaRateThrottle, SensitiveOperationRateThrottle
-from Django_xm.apps.tools.managers import _build_user_tool_category_info
 from Django_xm.apps.tools.views_common import (
     StandardPagination,
     _handle_crud_result,
@@ -42,80 +40,6 @@ def _get_merged_mcp_servers(user=None):
     if not user or not user.is_authenticated:
         return resolve_mcp_servers(None)
     return resolve_mcp_servers(user.id, exclude_user_stdio=not is_mcp_admin(user))
-
-
-async def _fetch_mcp_tools(selected_servers=None, user=None):
-    from Django_xm.apps.tools.mcp import (
-        get_server_info_list,
-        is_mcp_available,
-    )
-    from Django_xm.apps.tools.mcp.resolve_servers import fetch_tools_for_server
-
-    if not is_mcp_available():
-        return {
-            "available": False,
-            "servers": [],
-            "tools": [],
-            "message": "langchain-mcp-adapters 未安装",
-        }
-
-    server_info = get_server_info_list()
-    all_tools = []
-    servers = await sync_to_async(_get_merged_mcp_servers)(user=user)
-
-    if selected_servers:
-        servers = [s for s in servers if s.get("name") in selected_servers]
-
-    for srv in servers:
-        try:
-            tools = await fetch_tools_for_server(srv)
-            for tool in tools:
-                all_tools.append(
-                    {
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "server": srv.get("name", "unknown"),
-                        "type": "remote",
-                        "visibility": "selectable",
-                        "tier": "extended",
-                    }
-                )
-        except Exception as e:
-            logger.warning(f"MCP Server ({srv.get('name', 'unknown')}) 工具获取失败: {e}")
-
-    return {
-        "available": True,
-        "servers": server_info,
-        "tools": all_tools,
-        "total": len(all_tools),
-    }
-
-
-class McpToolsView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    @extend_schema(responses={200: EmptySerializer})
-    def get(self, request):
-        try:
-            from Django_xm.apps.tools.mcp import is_mcp_available  # noqa: F401  # 仅用于导入可用性检测
-        except ImportError:
-            return success_response(
-                data={
-                    "available": False,
-                    "servers": [],
-                    "tools": [],
-                    "message": "langchain-mcp-adapters 未安装",
-                }
-            )
-
-        selected = request.query_params.getlist("servers") or None
-        data = run_async(_fetch_mcp_tools(selected_servers=selected, user=request.user))
-        tools = data.get("tools", [])
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(tools, request)
-        if page is not None:
-            return paginator.get_paginated_response(page)
-        return success_response(data=data)
 
 
 class McpServerTestView(APIView):
@@ -347,44 +271,18 @@ class ToolListView(APIView):
 
 
 class CustomToolView(MethodThrottleMixin, APIView):
-    """自定义工具集合视图：GET 列表 / POST 上传创建
+    """自定义工具集合视图：POST 上传创建
 
     用户上传的 @tool 装饰器代码保存到数据库，默认审核状态为 pending
     （等待管理员审核通过后才生效，approval_status='approved'）。
     运行时通过受限沙箱动态加载为 BaseTool 实例。
 
     限流：POST 上传保留 SensitiveOperationRateThrottle（scope='sensitive'）
-    防止恶意刷上传；GET 列表沿用全局默认限流。
+    防止恶意刷上传。
     """
 
     permission_classes = [IsAuthenticated]
     throttle_classes_by_method = {"POST": [SensitiveOperationRateThrottle]}
-
-    @extend_schema(responses={200: EmptySerializer})
-    def get(self, request):
-        from Django_xm.apps.tools.models import CustomTool
-
-        tools = CustomTool.objects.filter(user=request.user).select_related("category")
-        data = [
-            {
-                "id": t.id,
-                "name": t.name,
-                "description": t.description,
-                "tool_type": t.tool_type,
-                "category": _build_user_tool_category_info(t),
-                "source": t.source,
-                "status": t.status,
-                "visibility": "selectable",
-                "tier": "extended",
-                "created_at": t.created_at.isoformat(),
-            }
-            for t in tools
-        ]
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(data, request)
-        if page is not None:
-            return paginator.get_paginated_response(page)
-        return success_response(data={"tools": data, "total": len(data)})
 
     @extend_schema(request=EmptySerializer, responses={200: EmptySerializer})
     def post(self, request):
@@ -607,32 +505,6 @@ class SkillDetailView(MethodThrottleMixin, APIView):
         if not ok:
             raise BaseAppError(msg, business_code=ErrorCode.INVALID_PARAMS)
         return success_response(message=msg)
-
-
-class SkillDebugView(APIView):
-    """Skill 诊断端点：返回 L1 清单完整元数据与告警（含不可用技能原因）。"""
-
-    permission_classes = [IsAuthenticated]
-    throttle_classes = [MetaRateThrottle]
-
-    @extend_schema(responses={200: EmptySerializer})
-    def get(self, request):
-        from Django_xm.apps.context_manager.config import context_settings
-        from Django_xm.apps.tools.skills.manifest import get_discovery_result
-        from Django_xm.apps.tools.skills.usage import get_invocation_counts_sync
-
-        result = get_discovery_result(user_id=request.user.id)
-        return success_response(
-            data={
-                "skills": [meta.to_manifest_item() for meta in result.skills],
-                "warnings": result.warnings,
-                "listing_budget": {
-                    "max_chars": context_settings.skill_listing_max_chars,
-                    "description_max_chars": context_settings.skill_description_max_chars,
-                    "invocation_counts": get_invocation_counts_sync(request.user.id),
-                },
-            }
-        )
 
 
 class ToolMetaView(APIView):

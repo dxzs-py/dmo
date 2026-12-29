@@ -20,8 +20,8 @@ from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from Django_xm.apps.agent_hub.approval.middleware import apply_skill_allowed_tools
-from Django_xm.common.risk_levels import RiskLevel
 from Django_xm.apps.tools.skills.tool import InvokeSkillTool
+from Django_xm.common.risk_levels import RiskLevel
 
 
 class _FakeLoader:

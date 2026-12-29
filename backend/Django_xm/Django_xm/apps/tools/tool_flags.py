@@ -5,7 +5,8 @@
 服务自动装配，关闭时随工具集一起消失。
 """
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 # 真值表所用信号：用户可见开关 + 请求携带的工具来源。
 _SIGNAL_KEYS: tuple[str, ...] = (

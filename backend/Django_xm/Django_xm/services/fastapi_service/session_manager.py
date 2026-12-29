@@ -170,10 +170,8 @@ class SessionManager:
                 out_max = int(row[1] or 0) or SessionManager.DEFAULT_OUTPUT_CEILING
                 ctx_min = int(row[2] or 0) or SessionManager.DEFAULT_CONTEXT_FLOOR
                 ctx_max = int(row[3] or 0) or SessionManager.DEFAULT_CONTEXT_CEILING
-                if out_min > out_max:
-                    out_min = out_max
-                if ctx_min > ctx_max:
-                    ctx_min = ctx_max
+                out_min = min(out_min, out_max)
+                ctx_min = min(ctx_min, ctx_max)
                 return out_min, out_max, ctx_min, ctx_max
         except Exception as e:
             # 不再 debug 静默：admin 配置的边界读取失败会导致用户设置失效，
@@ -729,8 +727,8 @@ class SessionManager:
                 sessions.pop(sid)
             # 恢复真实 mode：审批 extra 未存 mode，但会话记录有。硬编码 agent
             # 会把 deep-research 会话恢复成 agent 编排，导致恢复轮工具集不一致。
-            for sid in sessions:
-                sessions[sid]["mode"] = session_modes[sid] or "agent"
+            for sid, session in sessions.items():
+                session["mode"] = session_modes[sid] or "agent"
             return sessions, orphans
 
         try:

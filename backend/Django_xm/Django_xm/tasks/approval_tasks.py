@@ -38,7 +38,7 @@ def cleanup_expired_approvals(self):
 
     M5: 使用 expires_at 判断过期（替代 created_at + APPROVAL_TIMEOUT_SECONDS）。
     expires_at 在审批创建时设置为 now + APPROVAL_TIMEOUT_SECONDS（M4），
-    复用 interrupt_id 时同步重置（M16）。历史数据在 M3 迁移时已回填。
+    复用 interrupt_id 时同步重置（M16）。
 
     幂等性保障：
     - 通过 select_for_update + state 二次校验，避免并发 beat 触发重复处理
@@ -48,12 +48,9 @@ def cleanup_expired_approvals(self):
     """
     logger.info("[ApprovalCleanup] 任务被调用: 扫描超时审批")
     now = datetime.now(UTC)
-    # M5: 使用 expires_at 判断过期；同时兜底处理未回填 expires_at 的历史数据
     expired_qs = Approval.objects.filter(
         state=Approval.State.PENDING,
-    ).filter(
-        Q(expires_at__lt=now)
-        | Q(expires_at__isnull=True, created_at__lt=now - timedelta(seconds=APPROVAL_TIMEOUT_SECONDS))
+        expires_at__lt=now,
     )
 
     count = expired_qs.count()

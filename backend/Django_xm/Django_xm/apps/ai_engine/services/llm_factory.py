@@ -92,8 +92,6 @@ def model_supports_capability(provider_id: str, model_name: str, capability: str
     for model_cfg in provider_cfg.get("models", []):
         if isinstance(model_cfg, dict) and model_cfg.get("name") == model_name:
             return capability in model_cfg.get("capabilities", [])
-        elif isinstance(model_cfg, str) and model_cfg == model_name:
-            return False  # 旧格式兼容
     return False
 
 
@@ -690,17 +688,11 @@ def get_helper_model() -> BaseChatModel | None:
                 if 64 <= parsed <= 131072:
                     db_max_tokens = parsed
             except (TypeError, ValueError):
-                logger.debug("helper_model.max_tokens 配置非法，忽略并回退到 settings")
+                logger.debug("helper_model.max_tokens 配置非法，忽略并使用默认值")
     except Exception:
-        # 配置读取失败时回退到运行时内存，不影响主流程
-        logger.debug("读取 helper_model 配置失败，回退到运行时内存")
+        logger.debug("读取 helper_model 配置失败，使用默认配置")
 
-    # 2. 回退到运行时内存（兼容旧逻辑）
-    if not helper_provider:
-        helper_provider = getattr(django_settings, "AI_HELPER_MODEL_PROVIDER", "")
-        helper_model_name = getattr(django_settings, "AI_HELPER_MODEL_NAME", "")
     helper_temp = getattr(django_settings, "AI_HELPER_MODEL_TEMPERATURE", 0.0)
-    # 优先级：SystemConfig（设置页）> settings（.env）> 代码默认 1024
     helper_max_tokens = db_max_tokens or getattr(django_settings, "AI_HELPER_MODEL_MAX_TOKENS", 1024)
 
     def _wrap_with_fallback(primary: BaseChatModel, provider: str, model: str) -> BaseChatModel:

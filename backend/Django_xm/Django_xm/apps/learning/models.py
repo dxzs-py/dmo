@@ -69,9 +69,9 @@ class WorkflowStep(models.TextChoices):
     WAITING_FOR_ANSWERS = "waiting_for_answers", "等待答题"
     RETRY = "retry", "重试"
 
-    # —— 终态与兼容值 ——
+    # —— 终态 ——
     # 实际终态是 FEEDBACK_COMPLETED（study_flow 图的终态节点是 END，但 current_step
-    # 不取字面量 "end"）；以下三个仅用于兼容历史数据与防御性判断。
+    # 不取字面量 "end"）；COMPLETED/FAILED/END 供会话状态映射与防御性判断使用。
     COMPLETED = "completed", "已完成"
     FAILED = "failed", "失败"
     END = "end", "已结束"

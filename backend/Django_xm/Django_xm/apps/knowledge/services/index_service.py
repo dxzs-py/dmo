@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Q
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
@@ -233,14 +232,14 @@ class IndexManager:
     def _scoped_metadata_qs(name: str, user_id: int | None):
         """IndexMetadata 查询集的 user 归属过滤（3.2 第二层防御）。
 
-        user_id 提供时仅匹配"该用户拥有或历史遗留无主（user 为 NULL）"的行，
-        防止命名前缀与 DB 归属不一致时（user_1_xxx 行实际归属 user_2）越权命中。
+        user_id 提供时仅匹配该用户拥有的行，防止命名前缀与 DB 归属不一致时
+        （user_1_xxx 行实际归属 user_2）越权命中。
         """
         from Django_xm.apps.knowledge.models import IndexMetadata
 
         qs = IndexMetadata.objects.filter(name=name)
         if user_id is not None:
-            qs = qs.filter(Q(user_id=user_id) | Q(user__isnull=True))
+            qs = qs.filter(user_id=user_id)
         return qs
 
     def _save_metadata(self, name: str, metadata: dict[str, Any], store_type: str | None = None) -> None:

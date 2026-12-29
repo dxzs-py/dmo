@@ -1377,37 +1377,17 @@ paths:
         '200':
           description: No response body
   /api/v1/tools/custom/:
-    get:
-      operationId: tools_custom_retrieve
-      description: |-
-        自定义工具集合视图：GET 列表 / POST 上传创建
-
-        用户上传的 @tool 装饰器代码保存到数据库，默认审核状态为 pending
-        （等待管理员审核通过后才生效，approval_status='approved'）。
-        运行时通过受限沙箱动态加载为 BaseTool 实例。
-
-        限流：POST 上传保留 SensitiveOperationRateThrottle（scope='sensitive'）
-        防止恶意刷上传；GET 列表沿用全局默认限流。
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
     post:
       operationId: tools_custom_create
       description: |-
-        自定义工具集合视图：GET 列表 / POST 上传创建
+        自定义工具集合视图：POST 上传创建
 
         用户上传的 @tool 装饰器代码保存到数据库，默认审核状态为 pending
         （等待管理员审核通过后才生效，approval_status='approved'）。
         运行时通过受限沙箱动态加载为 BaseTool 实例。
 
         限流：POST 上传保留 SensitiveOperationRateThrottle（scope='sensitive'）
-        防止恶意刷上传；GET 列表沿用全局默认限流。
+        防止恶意刷上传。
       tags:
       - tools
       security:
@@ -1554,18 +1534,6 @@ paths:
       responses:
         '200':
           description: No response body
-  /api/v1/tools/mcp/tools/:
-    get:
-      operationId: tools_mcp_tools_retrieve
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
   /api/v1/tools/meta/:
     get:
       operationId: tools_meta_retrieve
@@ -1631,19 +1599,6 @@ paths:
         schema:
           type: string
         required: true
-      tags:
-      - tools
-      security:
-      - jwtAuth: []
-      - cookieAuth: []
-      - basicAuth: []
-      responses:
-        '200':
-          description: No response body
-  /api/v1/tools/skills/debug/:
-    get:
-      operationId: tools_skills_debug_retrieve
-      description: Skill 诊断端点：返回 L1 清单完整元数据与告警（含不可用技能原因）。
       tags:
       - tools
       security:
@@ -2584,10 +2539,6 @@ components:
           type: string
           nullable: true
           description: 自定义线程 ID（可选）
-        task_id:
-          type: string
-          nullable: true
-          description: 任务 ID（已废弃，使用 thread_id）
         research_depth:
           type: string
           default: standard

@@ -48,10 +48,7 @@ def path_matches(pattern: str, file_path: str) -> bool:
             rest = pseg[i + 1 :]
             if not rest:
                 return i <= len(fseg) - 1  # dir/** 匹配 dir 下任意深度
-            for start in range(i, len(fseg)):
-                if _match_segments(rest, fseg[start:]):
-                    return True
-            return False
+            return any(_match_segments(rest, fseg[start:]) for start in range(i, len(fseg)))
         if i >= len(fseg) or not fnmatch.fnmatchcase(fseg[i], seg):
             return False
     if len(pseg) == len(fseg):
@@ -67,7 +64,7 @@ def _match_segments(pattern_segments: list[str], path_segments: list[str]) -> bo
     """逐段 fnmatch（* 不跨 /）。"""
     if len(pattern_segments) != len(path_segments):
         return False
-    return all(fnmatch.fnmatchcase(p, s) for p, s in zip(pattern_segments, path_segments))
+    return all(fnmatch.fnmatchcase(p, s) for p, s in zip(pattern_segments, path_segments, strict=True))
 
 
 def _extract_recent_paths(messages: list[Any]) -> list[str]:

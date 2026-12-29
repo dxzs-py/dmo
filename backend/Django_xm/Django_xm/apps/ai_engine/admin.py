@@ -15,10 +15,6 @@ class SystemConfigAdmin(admin.ModelAdmin):
                 "fields": ("key", "value"),
                 "description": (
                     "系统级 KV 配置，消费方见各 key 的引用。常用 key：<br>"
-                    "• <code>model_context_limits</code>：模型上下文窗口上限（兼容旧配置，"
-                    '支持前缀匹配，值形如 <code>{"模型名或前缀": 窗口tokens}</code>）。'
-                    "<b>推荐在「LLM 模型」页逐模型设置「上下文窗口上限」</b>，此处仅用于前缀批量覆盖；"
-                    "修改后 ≤60s 自动生效<br>"
                     "• <code>default_chat_model</code> / <code>helper_model</code> / "
                     "<code>fallback_chat_model</code> / <code>embedding_provider</code>：模型配置"
                 ),
@@ -86,8 +82,6 @@ class AIProviderAdmin(admin.ModelAdmin):
                 "description": (
                     "API Key 与 Base URL 通过 Pydantic Settings 读取（.env / 环境变量），"
                     "请确保 settings 中存在对应属性。"
-                    "<br><b>已废弃字段</b>：<code>api_key_env</code> / <code>model_attr</code> "
-                    "保留在模型层以兼容历史数据，业务代码不再消费，请忽略。"
                 ),
             },
         ),

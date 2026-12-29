@@ -559,12 +559,8 @@ class UnifiedRagPipeline:
         """
         try:
             if with_scores:
-                # langchain_core≥1.0 的 VectorStoreRetriever 字段名为 vectorstore（无下划线），
-                # 旧版为 vector_store——双拼写兼容（冒烟实测：单拼写判定在 1.5.4 落空，
-                # 静默回退 invoke，sources 无 score）
-                vector_store = getattr(retriever, "vector_store", None) or getattr(
-                    retriever, "vectorstore", None
-                )
+                # langchain_core≥1.0 的 VectorStoreRetriever 字段名为 vectorstore（无下划线）
+                vector_store = getattr(retriever, "vectorstore", None)
                 search_type = getattr(retriever, "search_type", "similarity")
                 if vector_store is not None and search_type == "similarity":
                     k = (getattr(retriever, "search_kwargs", None) or {}).get("k", 4)

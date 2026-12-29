@@ -1,10 +1,7 @@
 """Agent 嵌套深度上限单源（C14 收敛）。
 
-历史形态：``tools/langchain/agent_context.py`` 与
-``ai_engine/subagent_runtime/runtime.py`` 各自维护"读 settings.AGENT_MAX_DEPTH
-并回退默认值 3"的重复实现（且 ai_engine 禁止 import tools，无法直接复用）。
-收敛后常量与判定函数唯一实现在本模块（common 包，业务 app 均可依赖）；
-agent_context / runtime 保留原名字做兼容 re-export。
+常量与判定函数唯一实现在本模块（common 包，业务 app 均可依赖），
+读取 settings.AGENT_MAX_DEPTH，默认 3。
 """
 
 from __future__ import annotations

@@ -22,7 +22,6 @@ from typing import Any
 
 from Django_xm.apps.context_manager.config import context_settings
 from Django_xm.apps.context_manager.services.attention_guide import AttentionGuide
-from Django_xm.common.input_sanitizer import detect_injection, sanitize_user_input
 from Django_xm.apps.context_manager.services.compression import (
     EXTRACTED_DECISIONS_LIMIT,
     EXTRACTED_ENTITIES_LIMIT,
@@ -48,6 +47,7 @@ from Django_xm.apps.context_manager.services.runtime_providers import (
 )
 from Django_xm.apps.context_manager.services.token_budget import TokenBudgetManager, trim_messages_to_budget
 from Django_xm.apps.core.logging_utils import get_logger
+from Django_xm.common.input_sanitizer import detect_injection, sanitize_user_input
 from Django_xm.common.messages import content_to_str
 
 logger = get_logger(__name__)

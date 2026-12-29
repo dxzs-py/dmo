@@ -106,7 +106,7 @@ class AISettingsView(APIView):
     @extend_schema(exclude=True)
     @staticmethod
     def _get_model_bounds(kind: str) -> dict[str, dict[str, int]]:
-        """按模型的 [min, max] 边界（AIModel 主入口 + SystemConfig 兼容）。
+        """按模型的 [min, max] 边界（AIModel 唯一来源）。
 
         kind: "context" | "output"
         返回 {model_name: {"min": int, "max": int}}
@@ -117,31 +117,15 @@ class AISettingsView(APIView):
         min_field = "context_window_min" if kind == "context" else "max_output_tokens_min"
         sys_min = 32768 if kind == "context" else 64
         sys_max = 128000 if kind == "context" else 32768
-        legacy_key = "model_context_limits" if kind == "context" else "max_output_tokens_limits"
-
-        legacy: dict[str, int] = {}
-        raw = SystemConfig.get_value(legacy_key, default={}) or {}
-        for key, value in raw.items():
-            try:
-                iv = int(value)
-                if iv > 0:
-                    legacy[str(key)] = iv
-            except (TypeError, ValueError):
-                continue
 
         bounds: dict[str, dict[str, int]] = {}
         for name, lo, hi in AIModel.objects.filter(is_enabled=True).values_list(
             "name", min_field, max_field
         ):
             lower = int(lo or 0) or sys_min
-            upper = int(hi or 0) or legacy.get(str(name), sys_max)
-            if lower > upper:
-                lower = upper
+            upper = int(hi or 0) or sys_max
+            lower = min(lower, upper)
             bounds[str(name)] = {"min": lower, "max": upper}
-        # 兼容只存在于 legacy 但不在 AIModel 表的模型名
-        for name, upper in legacy.items():
-            if name not in bounds:
-                bounds[name] = {"min": sys_min, "max": upper}
         return bounds
 
     @classmethod
@@ -179,22 +163,17 @@ class AISettingsView(APIView):
         fallback_chat_config = SystemConfig.get_value("fallback_chat_model", {})
         fallback_embedding_config = SystemConfig.get_value("fallback_embedding_provider", {})
 
-        # 运行时内存中的辅助模型配置（兼容旧逻辑）
         from django.conf import settings as django_settings
 
-        runtime_helper_provider = getattr(django_settings, "AI_HELPER_MODEL_PROVIDER", "")
-        runtime_helper_model = getattr(django_settings, "AI_HELPER_MODEL_NAME", "")
-
-        # 合并：数据库优先，回退到运行时内存
         current_chat = {
             "provider_id": chat_config.get("provider_id", "") or "",
             "model_name": chat_config.get("model_name", "") or "",
         }
         current_helper = {
-            "provider_id": helper_config.get("provider_id", "") or runtime_helper_provider or "",
-            "model_name": helper_config.get("model_name", "") or runtime_helper_model or "",
-            "is_auto": not (helper_config.get("provider_id") or runtime_helper_provider),
-            # 未设置时回显 settings 默认值，前端输入框不会空白
+            "provider_id": helper_config.get("provider_id", "") or "",
+            "model_name": helper_config.get("model_name", "") or "",
+            "is_auto": not helper_config.get("provider_id"),
+            # 未设置时回显默认值，前端输入框不会空白
             "max_tokens": helper_config.get("max_tokens")
             or getattr(django_settings, "AI_HELPER_MODEL_MAX_TOKENS", 1024),
         }
@@ -303,7 +282,7 @@ class AISettingsView(APIView):
             try:
                 requested_output = int(raw_default_output)
             except (TypeError, ValueError):
-                raise BaseAppError("输出上限必须是整数", business_code=ErrorCode.INVALID_PARAMS)
+                raise BaseAppError("输出上限必须是整数", business_code=ErrorCode.INVALID_PARAMS) from None
             if not 64 <= requested_output <= 131072:
                 raise BaseAppError("输出上限必须在 64-131072 之间", business_code=ErrorCode.INVALID_PARAMS)
             final_output, tightest = self._clamp_to_global_max(requested_output, "output")
@@ -344,7 +323,7 @@ class AISettingsView(APIView):
             try:
                 max_tokens = int(raw_max_tokens) if raw_max_tokens not in (None, "") else 4096
             except (TypeError, ValueError):
-                raise BaseAppError("辅助模型 max_tokens 必须是整数", business_code=ErrorCode.INVALID_PARAMS)
+                raise BaseAppError("辅助模型 max_tokens 必须是整数", business_code=ErrorCode.INVALID_PARAMS) from None
             if not 64 <= max_tokens <= 131072:
                 raise BaseAppError("辅助模型 max_tokens 必须在 64-131072 之间", business_code=ErrorCode.INVALID_PARAMS)
             # 空字符串视为重置，存 null
@@ -359,11 +338,6 @@ class AISettingsView(APIView):
                 )
             else:
                 SystemConfig.set_value("helper_model", None)
-            # 同步运行时内存（get_helper_model 每次调用即时构建，无需复位缓存）
-            from django.conf import settings as django_settings
-
-            django_settings.AI_HELPER_MODEL_PROVIDER = provider_id
-            django_settings.AI_HELPER_MODEL_NAME = model_name
 
         # 3. 保存降级聊天模型
         if fallback_chat is not None:

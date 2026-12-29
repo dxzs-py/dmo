@@ -29,7 +29,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from Django_xm.apps.ai_engine.services import llm_fallback as llm_fallback_module
 from Django_xm.apps.ai_engine.services.cost_tracker import create_token_detail_tracker
 from Django_xm.apps.ai_engine.services.usage_tracker import create_usage_tracker
-from Django_xm.apps.chat.services import chat_service as chat_service_module
 from Django_xm.apps.chat.services.chat_service import ChatService
 from Django_xm.apps.chat.services.chat_stream_mixin import AgentStreamMixin
 from Django_xm.apps.chat.services.context_service import build_context_degradation_events
