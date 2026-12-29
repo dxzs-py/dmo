@@ -57,12 +57,3 @@ class RAGChatService:
         except Exception:
             logger.exception("获取 RAG 检索器 bundle 失败")
             return None
-
-    def get_rag_retriever(
-        self, index_name: str, k: int = 4, search_type: SearchType = "similarity", retrieval_mode: str = "precise"
-    ):
-        """兼容旧接口：只返回检索器（bundle 的薄封装）。"""
-        bundle = self.get_rag_retriever_bundle(
-            index_name, k=k, search_type=search_type, retrieval_mode=retrieval_mode
-        )
-        return bundle.retriever if bundle is not None else None

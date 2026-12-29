@@ -189,8 +189,8 @@ class ContextManagerSettings(BaseSettings):
     deep_dynamic_context_enabled: bool = Field(
         default=False,
         description="deep_research 动态 prompt 上下文开关，默认关闭保证行为不变；"
-        "开启后 DeepAgentBuilder 默认 system_prompt 优先走 build_prompt_context 动态构建，"
-        "构建失败自动回退静态 prompt",
+        "开启后 DeepAgentBuilder 默认 system_prompt 优先走 build_dynamic_context_prompt 动态构建"
+        "（静态段与易变段分离，易变段经尾部注入通道装配），构建失败自动回退静态 prompt",
     )
 
 

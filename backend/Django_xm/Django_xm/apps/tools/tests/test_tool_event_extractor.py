@@ -1,7 +1,6 @@
 """工具事件提取器单元测试（spec unify-tool-call-pipeline 任务 2）。
 
-覆盖有状态唯一提取器 ``ToolEventExtractor`` 与无状态兼容入口
-``extract_tool_events_from_message`` 的核心行为：
+覆盖有状态唯一提取器 ``ToolEventExtractor`` 的核心行为：
 
 1. chunk args 分片聚合成完整参数后才发射 PENDING
 2. 不完整 JSON 不发射（严格 json.loads）
@@ -10,7 +9,7 @@
 5. 无 id chunk 暂存 + id 到达归并（含跨轮次 index 隔离）
 6. ToolMessage 阶段补发 PENDING
 7. 终态判定（completed / failed / 本地化错误前缀 / 审批超时·拒绝关键字跳过）
-8. 模块级兼容入口委托到同一实现
+8. 注入既有 state 容器（accumulated_messages / seen_tool_call_ids）时的共享语义
 
 运行（backend/Django_xm 目录，conda env langchain_xm）：
     python -m unittest Django_xm.apps.tools.tests.test_tool_event_extractor
@@ -28,10 +27,7 @@ django.setup()
 
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from Django_xm.apps.tools.tool_event_extractor import (
-    ToolEventExtractor,
-    extract_tool_events_from_message,
-)
+from Django_xm.apps.tools.tool_event_extractor import ToolEventExtractor
 from Django_xm.common.event_schema import EventType
 
 
@@ -226,17 +222,17 @@ class ToolEventExtractorTests(unittest.TestCase):
             self.assertEqual([e["event_type"] for e in events], [EventType.TOOL_CALL_PENDING])
 
 
-class ModuleFunctionDelegationTests(unittest.TestCase):
-    """无状态兼容入口委托到同一实现。"""
+class InjectedStateContainerTests(unittest.TestCase):
+    """注入既有 accumulated_messages / seen_tool_call_ids 容器时的共享语义。"""
 
     def test_pending_emitted_and_state_shared(self):
         seen: set = set()
         accumulated: list = []
-        events = extract_tool_events_from_message(
-            _chunk([{"name": "t", "args": '{"a":1}', "id": "m1", "index": 0}]),
-            seen,
-            accumulated,
+        extractor = ToolEventExtractor(
+            accumulated_messages=accumulated,
+            seen_tool_call_ids=seen,
         )
+        events = extractor.feed(_chunk([{"name": "t", "args": '{"a":1}', "id": "m1", "index": 0}]))
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["tool_call_id"], "m1")
         self.assertIn("m1", seen)
@@ -245,26 +241,18 @@ class ModuleFunctionDelegationTests(unittest.TestCase):
     def test_tool_message_appends_and_emits_terminal(self):
         seen: set = set()
         accumulated: list = []
-        extract_tool_events_from_message(
-            _chunk([{"name": "t", "args": '{"a":1}', "id": "m2", "index": 0}]),
-            seen,
-            accumulated,
+        extractor = ToolEventExtractor(
+            accumulated_messages=accumulated,
+            seen_tool_call_ids=seen,
         )
-        events = extract_tool_events_from_message(
-            ToolMessage(content="ok", tool_call_id="m2", name="t"),
-            seen,
-            accumulated,
-        )
+        extractor.feed(_chunk([{"name": "t", "args": '{"a":1}', "id": "m2", "index": 0}]))
+        events = extractor.feed(ToolMessage(content="ok", tool_call_id="m2", name="t"))
         self.assertEqual([e["event_type"] for e in events], [EventType.TOOL_CALL_COMPLETED])
         self.assertEqual(len(accumulated), 2)
 
     def test_no_id_chunk_without_later_id_yields_nothing(self):
-        """无状态入口单条调用不跨消息保留暂存：无 id 分片仍不发射（行为保持）。"""
-        events = extract_tool_events_from_message(
-            _chunk([{"name": "t", "args": '{"a":', "id": None, "index": 0}]),
-            set(),
-            [],
-        )
+        """单条无 id 分片不发射（需后续 id 到达才归并发射）。"""
+        events = ToolEventExtractor().feed(_chunk([{"name": "t", "args": '{"a":', "id": None, "index": 0}]))
         self.assertEqual(events, [])
 
 

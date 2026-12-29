@@ -285,22 +285,10 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         logger.info("[ChatExec] 执行完成")
 
     async def _get_retriever_bundle(self, kb_id: str, retrieval_mode: str):
-        """P0-O2：优先取检索器 bundle（含 vector_store，供工具链路 Level 1）。
-
-        回退策略：旧实现/测试替身仅有 ``get_rag_retriever`` 时，包装为
-        (retriever, vector_store=None)，行为与改造前一致（Level 1 不可达）。
-        """
-        from types import SimpleNamespace
-
-        bundle_getter = getattr(self._rag_service, "get_rag_retriever_bundle", None)
-        if bundle_getter is not None:
-            return await sync_to_async(bundle_getter)(kb_id, retrieval_mode=retrieval_mode)
-        retriever = await sync_to_async(self._rag_service.get_rag_retriever)(
+        """P0-O2：获取检索器 bundle（含 vector_store，供工具链路 Level 1）。"""
+        return await sync_to_async(self._rag_service.get_rag_retriever_bundle)(
             kb_id, retrieval_mode=retrieval_mode
         )
-        if not retriever:
-            return None
-        return SimpleNamespace(retriever=retriever, vector_store=None)
 
     async def _build_kb_tool_bundles(
         self, kb_ids: list[str], *, retrieval_mode: str, data: dict[str, Any]

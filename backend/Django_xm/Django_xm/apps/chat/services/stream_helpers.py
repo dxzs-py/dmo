@@ -13,7 +13,7 @@
     - **工具调用生命周期事件**：统一由 ``apps.tools.tool_event_extractor``
       （归一化）+ ``common.tool_event_publisher``（发布编排）实现，
       ``stream.loop`` 调用，本模块不再中转工具事件。
-    - **本文件仅保留 CHAT 模块特有的聚合与审计逻辑**（用量汇总、审批解析、合并 approval 字段等）。
+    - **本文件仅保留 CHAT 模块特有的聚合与审计逻辑**（用量汇总、审批解析等）。
 """
 
 import logging
@@ -39,7 +39,6 @@ __all__ = [
     "build_context_info",
     "extract_interrupt_ids",
     "extract_thinking_content",
-    "merge_existing_approval_fields",
     "process_stream_chunk",
     "sync_usage_tracker_model",
     "update_usage_and_tokens",
@@ -153,64 +152,3 @@ def extract_interrupt_ids(intr: Any) -> tuple:
 
     langgraph_resume_id = graph_interrupt_id
     return interrupt_value, graph_interrupt_id, langgraph_resume_id
-
-
-def merge_existing_approval_fields(
-    persisted_tool_calls: list[dict[str, Any]],
-    existing_tool_calls: list[dict[str, Any]],
-) -> None:
-    """按 tool_call_id 索引合并旧 approval 字段到新 tool_calls 列表。
-
-    用于 ``_save_resume_content`` / ``ChatMessageUpdateView.patch`` 等场景：
-    持久化的 tool_calls 来自 LLM 输出（无 approval 字段），
-    existing tool_calls 来自数据库（保留审批终态），
-    需要将 existing 的 approval 字段合并回 persisted，避免数据丢失。
-
-    匹配策略（按优先级）：
-        1. ``tool_call_id`` 字段（与 build_persisted_tool_calls / approval payload 一致）
-        2. ``id`` 字段（降级，兼容仅含 id 的旧数据）
-
-    合并规则：
-        - 仅当 persisted 条目**缺少** approval 字段时，从 existing 补充
-        - persisted 已有 approval 不被覆盖
-        - existing 无 approval 字段的不进入索引
-        - existing 中多余的条目（无 persisted 对应）被丢弃
-        - 长度不等时不跳过，仅合并索引中存在的条目
-
-    Args:
-        persisted_tool_calls: 新 tool_calls 列表（将被原地修改）
-        existing_tool_calls: 旧 tool_calls 列表（只读，提供 approval 字段）
-
-    契约对齐：``apps/chat/tests/test_stream_helpers_tool_events.py::MergeExistingApprovalFieldsTests``
-    """
-    # 非 list 直接返回（健壮性，不抛异常）
-    if not isinstance(persisted_tool_calls, list) or not isinstance(existing_tool_calls, list):
-        return
-    # 空列表直接返回
-    if not persisted_tool_calls or not existing_tool_calls:
-        return
-
-    # 构建 existing 索引：tool_call_id（优先）或 id（降级）→ approval
-    existing_index: dict[str, dict[str, Any]] = {}
-    for existing_tc in existing_tool_calls:
-        if not isinstance(existing_tc, dict):
-            continue
-        # 仅当 existing 有 approval 字段时才进入索引
-        if "approval" not in existing_tc:
-            continue
-        # tool_call_id 优先，id 降级
-        key = existing_tc.get("tool_call_id") or existing_tc.get("id")
-        if key:
-            existing_index[key] = existing_tc["approval"]
-
-    # 遍历 persisted，按 tool_call_id / id 在 existing_index 中查找匹配
-    for persisted_tc in persisted_tool_calls:
-        if not isinstance(persisted_tc, dict):
-            continue
-        # persisted 已有 approval → 不覆盖
-        if "approval" in persisted_tc:
-            continue
-        # tool_call_id 优先，id 降级
-        key = persisted_tc.get("tool_call_id") or persisted_tc.get("id")
-        if key and key in existing_index:
-            persisted_tc["approval"] = existing_index[key]

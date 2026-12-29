@@ -1,22 +1,22 @@
-"""跨会话记忆写入接线测试（spec D2：chat finalizer 写侧断链补全 + fix-review-round2 1.3/1.4）。
+"""跨会话记忆写入接线测试（chat finalizer → Celery 后台任务 + 同步兜底）。
 
-覆盖链路：chat finalizer（_finalize_chat_session，persist_stream_result 完成后）
-→ _save_cross_session_memory → ContextManager.save_turn_summary → save_session_context：
+实现链路（chat_executor_core）：
+_finalize_chat_session 完成后调用 _save_cross_session_memory：
+1. 跳过条件：incomplete（重生成半成品）/ 用户消息或最终回答为空 / 缺 user_id；
+2. 投递 Celery 任务 chat.save_cross_session_memory（fire-and-forget），
+   载荷：user_id / session_id / user_message / assistant_content；
+3. 投递失败（Celery 不可用）降级 _save_cross_session_memory_sync 同步写入，
+   同步路径异常静默吞掉，不阻塞会话收尾。
 
-1. 终态触发：mock 摘要 LLM（summarize_long_text）与 save_session_context，
-   断言被调且参数含 session 维度（session_id）与 user 维度
-   （create_context_manager 以 user_id 构建，记忆命名空间 (user_id, "session_contexts")）
-2. 静默降级：save_session_context / 摘要 LLM 抛异常时收尾不抛出
-3. 配置跳过：cross_session_enabled=False 时摘要与写入均不发生
-4. 条件跳过：incomplete（重生成半成品）/ 空内容 / 缺 user_id 不写入
-5. finalizer 接线：_finalize_chat_session 终态调用 _save_cross_session_memory
-6. KG 入口接线（1.3）：同一链路触发 ContextManager.process_conversation
-   （user_id + 本轮 user/assistant 消息），此前该方法零调用、图谱恒空
-7. 并发锁（1.4）：写入段在 ChatSession 行锁内（transaction.atomic +
-   select_for_update，A17 同款），同会话并发收尾不末写覆盖
+Celery 任务体与同步兜底契约一致（round2 1.4 + round3 2.8）：
+- prepare_turn_summary（LLM）在 ChatSession 行锁外；
+- commit_turn_summary 在 transaction.atomic + select_for_update 行锁内；
+- memory_fact_enabled 时 LLM 事实抽取（锁外）→ commit_turn_facts；
+  抽取关闭/失败/无事实时回退 process_conversation（规则 KG）；
+- 并发锁（1.4）：同会话并发收尾写记忆，后写者基于已提交最新摘要合并。
 
-save_turn_summary / 摘要通道与配置语义的领域层测试见
-apps/context_manager/tests/test_save_turn_summary.py。
+注：测试不触发 eager 投递（并发线程下 celery denied_join_result 的全局
+标志存在竞态，会污染同进程后续测试）；投递行为统一 mock 任务对象验证。
 
 运行（backend/Django_xm 目录，conda env langchain_xm，测试库 DB_NAME=langchain_verify）：
     python manage.py test Django_xm.services.fastapi_service.tests.test_cross_session_memory_wiring
@@ -34,6 +34,7 @@ from contextlib import suppress
 from types import SimpleNamespace
 from unittest import mock
 
+from django.db import transaction
 from django.test import TransactionTestCase
 
 from Django_xm.apps.chat import models as chat_models
@@ -42,195 +43,194 @@ from Django_xm.apps.context_manager.services.compression import ContextCompressi
 from Django_xm.apps.context_manager.services.manager import ContextManager
 from Django_xm.common import realtime_events
 from Django_xm.services.fastapi_service import chat_executor_core as core
+from Django_xm.tasks.chat_tasks import save_cross_session_memory
 
+_TASK_TARGET = "Django_xm.tasks.chat_tasks.save_cross_session_memory"
 _FAKE_SUMMARY = "用户询问组合式 API 的优势，助手给出了要点总结。"
 _USER_MESSAGE = "帮我总结 Vue3 组合式 API 的优势"
 _ASSISTANT_CONTENT = "组合式 API 提升逻辑复用与类型推导能力。"
 _SESSION_ID = "sess-d2"
+_USER_ID = 42
 
-# 写入链测试共用补丁：_write 现包含 process_conversation（1.3 KG 入口），
+# 写入链测试共用补丁：_write 含 process_conversation（KG 入口），
 # 不 mock 会经 get_store_provider 触达真实 Store（测试环境解析为 PostgresStore/
 # 开发库），凡走 _write 的测试必须带本补丁。
 _KG_ENTRY_TARGET = "Django_xm.apps.context_manager.services.manager.ContextManager.process_conversation"
+_PREPARED = {
+    "summary": _FAKE_SUMMARY,
+    "turn_summary": _FAKE_SUMMARY,
+    "snapshot_summary": "",
+    "key_entities": ["Vue3"],
+    "key_decisions": [],
+}
 
 
-def _make_chat_service(user_id=42):
+def _make_chat_service(user_id=_USER_ID):
     return SimpleNamespace(user_id=user_id)
 
 
-class SaveCrossSessionMemoryCloseExecutorMixin:
-    """sync_to_async(thread_sensitive=True) 在 plain asyncio.run 下落入 asgiref
-    **类级共享单线程执行器**（SyncToAsync.single_thread_executor，进程级常驻线程），
-    其上创建的 Django 连接不会随测试结束关闭 → 测试库销毁时报
-    "being accessed by other users"。tearDownClass 时在该执行器线程内显式关闭连接。"""
-
-    @classmethod
-    def tearDownClass(cls):
-        with suppress(Exception):
-            from asgiref.sync import SyncToAsync
-            from django.db import connections as _connections
-
-            SyncToAsync.single_thread_executor.submit(_connections.close_all).result(timeout=10)
-        super().tearDownClass()
+def _mock_chat_session_objects():
+    """屏蔽 ChatSession 行锁查询（行锁语义由并发测试在真实 DB 上验证）。"""
+    return mock.patch.object(chat_models.ChatSession, "objects", mock.MagicMock())
 
 
-class SaveCrossSessionMemoryTests(SaveCrossSessionMemoryCloseExecutorMixin, unittest.TestCase):
-    """_save_cross_session_memory 写入/降级/跳过行为测试。"""
+def _mock_manager(prepared=_PREPARED, saved=True):
+    manager = mock.MagicMock()
+    manager.prepare_turn_summary.return_value = prepared
+    manager.commit_turn_summary.return_value = saved
+    manager.commit_turn_facts.return_value = 1
+    return manager
+
+
+class SaveCrossSessionMemoryDispatchTests(unittest.TestCase):
+    """_save_cross_session_memory：Celery 投递 / 跳过条件 / 同步兜底降级。"""
 
     def _run(self, chat_service, data, content_state, session_id=_SESSION_ID, incomplete=False):
         return asyncio.run(
             core._save_cross_session_memory(chat_service, data, content_state, session_id, incomplete)
         )
 
-    def test_terminal_state_generates_summary_and_saves(self):
-        """终态触发：生成摘要并调用 save_session_context（含 session/user 维度）。"""
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", return_value=_FAKE_SUMMARY
-        ) as mock_summarize, mock.patch.object(
-            ContextManager, "save_session_context", return_value=True
-        ) as mock_save, mock.patch.object(
-            manager_module,
-            "create_context_manager",
-            wraps=manager_module.create_context_manager,
-        ) as mock_factory, mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
-        ) as mock_kg:
+    def test_dispatches_celery_task_with_payload(self):
+        """终态触发：投递 chat.save_cross_session_memory，载荷含 user/session/双方内容。"""
+        with mock.patch(_TASK_TARGET) as task_mock:
+            self._run(_make_chat_service(), {"message": _USER_MESSAGE}, {"content": _ASSISTANT_CONTENT})
+
+        task_mock.delay.assert_called_once_with(
+            user_id=_USER_ID,
+            session_id=_SESSION_ID,
+            user_message=_USER_MESSAGE,
+            assistant_content=_ASSISTANT_CONTENT,
+        )
+
+    def test_incomplete_run_skips_dispatch(self):
+        """重生成中断（incomplete 半成品）→ 不投递任务。"""
+        with mock.patch(_TASK_TARGET) as task_mock:
             self._run(
-                _make_chat_service(user_id=42),
+                _make_chat_service(),
                 {"message": _USER_MESSAGE},
                 {"content": _ASSISTANT_CONTENT},
+                incomplete=True,
+            )
+        task_mock.delay.assert_not_called()
+
+    def test_empty_content_or_missing_user_id_skips_dispatch(self):
+        """空内容 / 缺 user_id → 不投递任务。"""
+        with mock.patch(_TASK_TARGET) as task_mock:
+            self._run(_make_chat_service(), {"message": _USER_MESSAGE}, {"content": ""})
+            self._run(_make_chat_service(), {"message": ""}, {"content": _ASSISTANT_CONTENT})
+            self._run(_make_chat_service(user_id=None), {"message": _USER_MESSAGE}, {"content": _ASSISTANT_CONTENT})
+        task_mock.delay.assert_not_called()
+
+    def test_dispatch_failure_falls_back_to_sync_write(self):
+        """Celery 不可用（投递抛异常）→ 降级同步兜底路径，不丢记忆写入。"""
+        with mock.patch(_TASK_TARGET) as task_mock, mock.patch.object(
+            core, "_save_cross_session_memory_sync", new=mock.AsyncMock()
+        ) as sync_mock:
+            task_mock.delay.side_effect = ConnectionError("broker down")
+            self._run(_make_chat_service(), {"message": _USER_MESSAGE}, {"content": _ASSISTANT_CONTENT})
+
+        sync_mock.assert_awaited_once_with(_USER_ID, _SESSION_ID, _USER_MESSAGE, _ASSISTANT_CONTENT)
+
+    def test_sync_fallback_failure_degrades_silently(self):
+        """投递失败且同步兜底也失败 → 收尾正常完成不抛出。"""
+        with mock.patch(_TASK_TARGET) as task_mock, mock.patch.object(
+            core, "_save_cross_session_memory_sync", new=mock.AsyncMock(side_effect=RuntimeError("store down"))
+        ) as sync_mock:
+            task_mock.delay.side_effect = ConnectionError("broker down")
+            self._run(_make_chat_service(), {"message": _USER_MESSAGE}, {"content": _ASSISTANT_CONTENT})
+
+        sync_mock.assert_awaited_once()
+
+
+class SyncFallbackWriteTests(TransactionTestCase):
+    """_save_cross_session_memory_sync：同步兜底路径写入契约。"""
+
+    def _run_sync(self, manager):
+        with mock.patch.object(manager_module, "create_context_manager", return_value=manager):
+            asyncio.run(
+                core._save_cross_session_memory_sync(
+                    _USER_ID, _SESSION_ID, _USER_MESSAGE, _ASSISTANT_CONTENT
+                )
             )
 
-        # user 维度：ContextManager 以 user_id 构建（记忆命名空间来源）
-        mock_factory.assert_called_once()
-        self.assertEqual(mock_factory.call_args.kwargs.get("user_id"), 42)
+    def test_writes_summary_and_kg_when_facts_disabled(self):
+        """事实抽取关闭：commit_turn_summary 落摘要 + process_conversation 回退规则 KG。"""
+        manager = _mock_manager()
+        with _mock_chat_session_objects(), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", False
+        ):
+            self._run_sync(manager)
 
-        # session 维度 + 摘要内容 + 实体/决策列表
-        mock_save.assert_called_once()
-        save_kwargs = mock_save.call_args.kwargs
-        self.assertEqual(save_kwargs.get("session_id"), _SESSION_ID)
-        self.assertEqual(save_kwargs.get("summary"), _FAKE_SUMMARY)
-        self.assertIsInstance(save_kwargs.get("key_entities"), list)
-        self.assertIsInstance(save_kwargs.get("key_decisions"), list)
-
-        # 摘要输入包含本轮对话双方内容
-        mock_summarize.assert_called_once()
-        turn_text = mock_summarize.call_args.args[0]
-        self.assertIn(_USER_MESSAGE, turn_text)
-        self.assertIn(_ASSISTANT_CONTENT, turn_text)
-
-        # 1.3 KG 入口：同链路触发 process_conversation（user 维度 + 本轮双方消息）
-        mock_kg.assert_called_once()
-        kg_kwargs = mock_kg.call_args.kwargs
-        self.assertEqual(kg_kwargs.get("user_id"), 42)
-        self.assertEqual(
-            kg_kwargs.get("messages"),
-            [
+        manager.prepare_turn_summary.assert_called_once_with(
+            session_id=_SESSION_ID,
+            user_message=_USER_MESSAGE,
+            assistant_content=_ASSISTANT_CONTENT,
+        )
+        manager.commit_turn_summary.assert_called_once_with(_SESSION_ID, _PREPARED)
+        manager.commit_turn_facts.assert_not_called()
+        manager.process_conversation.assert_called_once_with(
+            user_id=_USER_ID,
+            messages=[
                 {"role": "user", "content": _USER_MESSAGE},
                 {"role": "assistant", "content": _ASSISTANT_CONTENT},
             ],
         )
 
-    def test_save_failure_degrades_silently(self):
-        """降级：save_session_context 抛异常 → 收尾正常完成不抛出。"""
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", return_value=_FAKE_SUMMARY
-        ), mock.patch.object(
-            ContextManager, "save_session_context", side_effect=Exception("store down")
-        ) as mock_save, mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
-        ):
-            self._run(
-                _make_chat_service(user_id=42),
-                {"message": _USER_MESSAGE},
-                {"content": _ASSISTANT_CONTENT},
-            )
-        mock_save.assert_called_once()
+    def test_commits_extracted_facts_when_enabled(self):
+        """事实抽取开启且命中：写 commit_turn_facts，不再走规则 KG 回退。"""
+        manager = _mock_manager()
+        facts = [{"kind": "preference", "content": "用户偏好组合式 API", "evidence": "", "tags": [], "confidence": 0.9}]
+        with _mock_chat_session_objects(), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", True
+        ), mock.patch(
+            "Django_xm.apps.context_manager.services.memory_extraction.extract_turn_facts",
+            return_value=(facts, "ok"),
+        ) as extract_mock:
+            self._run_sync(manager)
 
-    def test_summary_llm_failure_degrades_silently(self):
-        """降级：摘要 LLM 抛异常 → 不写入且不抛出。"""
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", side_effect=Exception("llm down")
-        ), mock.patch.object(ContextManager, "save_session_context", return_value=True) as mock_save, mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
-        ):
-            self._run(
-                _make_chat_service(user_id=42),
-                {"message": _USER_MESSAGE},
-                {"content": _ASSISTANT_CONTENT},
-            )
-        mock_save.assert_not_called()
+        extract_mock.assert_called_once_with(_USER_MESSAGE, _ASSISTANT_CONTENT)
+        manager.commit_turn_facts.assert_called_once_with(_SESSION_ID, facts)
+        manager.process_conversation.assert_not_called()
 
-    def test_incomplete_run_skips_save(self):
-        """重生成中断（incomplete 半成品）→ 不写入记忆。"""
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", return_value=_FAKE_SUMMARY
-        ) as mock_summarize, mock.patch.object(
-            ContextManager, "save_session_context", return_value=True
-        ) as mock_save, mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
-        ) as mock_kg:
-            self._run(
-                _make_chat_service(user_id=42),
-                {"message": _USER_MESSAGE},
-                {"content": _ASSISTANT_CONTENT},
-                incomplete=True,
-            )
-        mock_summarize.assert_not_called()
-        mock_save.assert_not_called()
-        mock_kg.assert_not_called()
+    def test_prepare_none_skips_commit(self):
+        """prepare 返回 None（配置关闭/摘要失败/空内容）→ 不写库、不跑 KG。"""
+        manager = _mock_manager(prepared=None)
+        with _mock_chat_session_objects(), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", True
+        ), mock.patch(
+            "Django_xm.apps.context_manager.services.memory_extraction.extract_turn_facts"
+        ) as extract_mock:
+            self._run_sync(manager)
 
-    def test_empty_content_or_user_id_skips_save(self):
-        """空内容 / 缺 user_id → 不写入记忆。"""
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", return_value=_FAKE_SUMMARY
-        ) as mock_summarize, mock.patch.object(
-            ContextManager, "save_session_context", return_value=True
-        ) as mock_save, mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
-        ) as mock_kg:
-            self._run(_make_chat_service(user_id=42), {"message": _USER_MESSAGE}, {"content": ""})
-            self._run(_make_chat_service(user_id=42), {"message": ""}, {"content": _ASSISTANT_CONTENT})
-            self._run(_make_chat_service(user_id=None), {"message": _USER_MESSAGE}, {"content": _ASSISTANT_CONTENT})
-        mock_summarize.assert_not_called()
-        mock_save.assert_not_called()
-        mock_kg.assert_not_called()
+        manager.commit_turn_summary.assert_not_called()
+        manager.process_conversation.assert_not_called()
+        extract_mock.assert_not_called()
 
-    def test_llm_outside_db_lock_and_write_inside(self):
-        """round3 2.8：摘要 LLM 调用必须在 ChatSession 行锁（atomic）之外，
-        最终写回（save_session_context）必须在锁内——锁内无网络调用。"""
-        from django.db import transaction
+    def test_llm_prepare_outside_db_lock_and_commit_inside(self):
+        """摘要 LLM 准备阶段在 ChatSession 行锁（atomic）之外，写回在锁内。"""
+        observed = {"prepare": [], "commit": []}
+        manager = mock.MagicMock()
 
-        observed = {"llm": [], "save": []}
+        def spy_prepare(**_kwargs):
+            observed["prepare"].append(transaction.get_connection().in_atomic_block)
+            return _PREPARED
 
-        def spy_summarize(text, instruction, **_kwargs):
-            observed["llm"].append(transaction.get_connection().in_atomic_block)
-            return _FAKE_SUMMARY
-
-        def spy_save(**_kwargs):
-            observed["save"].append(transaction.get_connection().in_atomic_block)
+        def spy_commit(_session_id, _prepared):
+            observed["commit"].append(transaction.get_connection().in_atomic_block)
             return True
 
-        with mock.patch.object(
-            ContextCompressionEngine, "summarize_long_text", side_effect=spy_summarize
-        ), mock.patch.object(
-            ContextManager, "save_session_context", side_effect=spy_save
-        ), mock.patch(
-            _KG_ENTRY_TARGET, return_value=True
+        manager.prepare_turn_summary.side_effect = spy_prepare
+        manager.commit_turn_summary.side_effect = spy_commit
+        with _mock_chat_session_objects(), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", False
         ):
-            self._run(
-                _make_chat_service(user_id=42),
-                {"message": _USER_MESSAGE},
-                {"content": _ASSISTANT_CONTENT},
-            )
+            self._run_sync(manager)
 
-        self.assertEqual(observed["llm"], [False], "摘要 LLM 调用必须发生在行锁（atomic）之外")
-        self.assertEqual(observed["save"], [True], "最终写回必须发生在行锁（atomic）之内")
+        self.assertEqual(observed["prepare"], [False], "摘要 LLM 准备必须在行锁（atomic）之外")
+        self.assertEqual(observed["commit"], [True], "摘要写回必须在行锁（atomic）之内")
 
 
-class FinalizerWiringTests(
-    SaveCrossSessionMemoryCloseExecutorMixin, unittest.TestCase
-):
+class FinalizerWiringTests(unittest.TestCase):
     """_finalize_chat_session 终态接线测试：persist 完成后调用记忆写入。"""
 
     def test_finalize_chat_session_invokes_memory_write(self):
@@ -245,7 +245,7 @@ class FinalizerWiringTests(
                 mock.patch.object(realtime_events, "publish_event", new=mock.AsyncMock()):
             asyncio.run(
                 core._finalize_chat_session(
-                    _make_chat_service(user_id=42),
+                    _make_chat_service(),
                     {"message": _USER_MESSAGE},
                     {"content": _ASSISTANT_CONTENT},
                     _SESSION_ID,
@@ -261,6 +261,91 @@ class FinalizerWiringTests(
         self.assertEqual(args[2], {"content": _ASSISTANT_CONTENT})
         self.assertEqual(args[3], _SESSION_ID)
         self.assertFalse(args[4])
+
+
+class SaveCrossSessionMemoryTaskTests(TransactionTestCase):
+    """Celery 任务体 save_cross_session_memory：跳过 / 写回 / 降级语义。"""
+
+    def _call_task(self, user_message=_USER_MESSAGE, assistant_content=_ASSISTANT_CONTENT):
+        return save_cross_session_memory.run(
+            user_id=_USER_ID,
+            session_id=_SESSION_ID,
+            user_message=user_message,
+            assistant_content=assistant_content,
+        )
+
+    def _patch_tracked_task(self):
+        return mock.patch("Django_xm.tasks.chat_tasks.TrackedTask")
+
+    def test_skips_empty_content(self):
+        """空内容 → 直接跳过，不创建 ContextManager。"""
+        with self._patch_tracked_task(), mock.patch.object(
+            manager_module, "create_context_manager"
+        ) as factory_mock:
+            result = self._call_task(assistant_content="   ")
+
+        self.assertEqual(result, {"status": "success", "skipped": "empty_content"})
+        factory_mock.assert_not_called()
+
+    def test_writes_summary_and_kg_fallback(self):
+        """事实抽取关闭：落摘要 + 规则 KG 回退，返回 saved/facts_written 摘要。"""
+        manager = _mock_manager()
+        with self._patch_tracked_task(), _mock_chat_session_objects(), mock.patch.object(
+            manager_module, "create_context_manager", return_value=manager
+        ), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", False
+        ):
+            result = self._call_task()
+
+        manager.prepare_turn_summary.assert_called_once_with(
+            session_id=_SESSION_ID,
+            user_message=_USER_MESSAGE,
+            assistant_content=_ASSISTANT_CONTENT,
+        )
+        manager.commit_turn_summary.assert_called_once_with(_SESSION_ID, _PREPARED)
+        manager.process_conversation.assert_called_once()
+        self.assertEqual(
+            result,
+            {
+                "status": "success",
+                "session_id": _SESSION_ID,
+                "saved": True,
+                "facts_written": 0,
+                "extraction_status": "skipped",
+            },
+        )
+
+    def test_commits_extracted_facts(self):
+        """事实抽取开启且命中：写 commit_turn_facts，不走规则 KG 回退。"""
+        manager = _mock_manager()
+        facts = [{"kind": "preference", "content": "用户偏好组合式 API", "evidence": "", "tags": [], "confidence": 0.9}]
+        with self._patch_tracked_task(), _mock_chat_session_objects(), mock.patch.object(
+            manager_module, "create_context_manager", return_value=manager
+        ), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", True
+        ), mock.patch(
+            "Django_xm.apps.context_manager.services.memory_extraction.extract_turn_facts",
+            return_value=(facts, "ok"),
+        ):
+            result = self._call_task()
+
+        manager.commit_turn_facts.assert_called_once_with(_SESSION_ID, facts)
+        manager.process_conversation.assert_not_called()
+        self.assertEqual(result["facts_written"], 1)
+        self.assertEqual(result["extraction_status"], "ok")
+
+    def test_exception_returns_error_dict(self):
+        """任务体异常 → 返回 error 字典（不向外抛出），tracker 记录失败。"""
+        manager = mock.MagicMock()
+        manager.prepare_turn_summary.side_effect = RuntimeError("store down")
+        with self._patch_tracked_task() as tracker_cls, _mock_chat_session_objects(), mock.patch.object(
+            manager_module, "create_context_manager", return_value=manager
+        ):
+            result = self._call_task()
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("store down", result["error"])
+        tracker_cls.return_value.mark_failure.assert_called_once()
 
 
 class SaveTurnSummaryConcurrencyTests(TransactionTestCase):
@@ -336,6 +421,8 @@ class SaveTurnSummaryConcurrencyTests(TransactionTestCase):
             "Django_xm.apps.context_manager.services.runtime_providers.get_store_provider",
             return_value=lambda: shared_store,
         ), mock.patch(
+            "Django_xm.apps.context_manager.config.context_settings.memory_fact_enabled", False
+        ), mock.patch(
             _KG_ENTRY_TARGET, return_value=True
         ):
 
@@ -351,12 +438,11 @@ class SaveTurnSummaryConcurrencyTests(TransactionTestCase):
                 try:
                     barrier.wait()
                     loop.run_until_complete(
-                        core._save_cross_session_memory(
-                            SimpleNamespace(user_id=self._LOCK_USER_ID),
-                            {"message": user_message},
-                            {"content": assistant_content},
+                        core._save_cross_session_memory_sync(
+                            self._LOCK_USER_ID,
                             self._LOCK_SESSION_ID,
-                            False,
+                            user_message,
+                            assistant_content,
                         )
                     )
                 except BaseException as exc:

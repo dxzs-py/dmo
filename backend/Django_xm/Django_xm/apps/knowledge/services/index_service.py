@@ -5,10 +5,6 @@
 - VectorStoreBackend: 向量存储操作（通过 VectorStoreRegistry 获取）
 - IndexMetadata: 元数据数据库管理
 - _TTLCache: 带 TTL 的 LRU 缓存
-
-向后兼容：
-- 保留 create_vector_store / load_vector_store / save_vector_store 模块级函数（已废弃）
-- 保留 acreate_vector_store / aadd_documents_to_store 模块级函数
 """
 
 import hashlib

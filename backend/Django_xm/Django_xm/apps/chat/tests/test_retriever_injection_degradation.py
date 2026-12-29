@@ -1,8 +1,8 @@
 """E5-02（W5 票0）：agent/deep-research 主链检索器注入失败 → 用户可见降级事件。
 
 旧行为缺口：``_inject_agent_retriever_tools`` / ``_inject_deep_research_retriever_tools``
-中 ``if retriever:`` 无 else——get_rag_retriever 因 embedding/PG 故障或空索引返回
-None 时该知识库检索工具静默不注入，LLM 凭参数知识回答，用户误以为答案来自知识库，
+中 ``if retriever:`` 无 else——get_rag_retriever_bundle 因 embedding/PG 故障或空索引
+返回 None 时该知识库检索工具静默不注入，LLM 凭参数知识回答，用户误以为答案来自知识库，
 且流以 success 终态结束（生产可达 + 直接误导，E5-02 执行位提前依据）。
 
 修复：注入失败时向 data["_stream_degradation_events"] 追加 degradation 事件
@@ -40,6 +40,14 @@ def _stub_retriever_tool(*args, **kwargs):
     return SimpleNamespace(name="knowledge_base_search")
 
 
+def _rag_service_stub(retriever_value):
+    """检索器替身：bundle 为 None 表示索引不可用/检索器构建失败。"""
+    bundle = None if retriever_value is None else SimpleNamespace(retriever=retriever_value, vector_store=None)
+    return SimpleNamespace(
+        user_id=1, get_rag_retriever_bundle=mock.AsyncMock(return_value=bundle)
+    )
+
+
 class InjectionDegradationTests(SimpleTestCase):
     """E5-02：检索器注入失败产生用户可见 degradation 事件。"""
 
@@ -60,9 +68,7 @@ class InjectionDegradationTests(SimpleTestCase):
             mock.patch.object(
                 ChatService,
                 "_rag_service",
-                new=SimpleNamespace(
-                    user_id=1, get_rag_retriever=mock.AsyncMock(return_value=retriever_value)
-                ),
+                new=_rag_service_stub(retriever_value),
                 create=True,
             ),
         ]
@@ -85,7 +91,7 @@ class InjectionDegradationTests(SimpleTestCase):
         return data
 
     def test_agent_none_retriever_appends_degradation(self):
-        """agent：get_rag_retriever 返回 None → data 追加 degradation 事件（修复前静默）。"""
+        """agent：get_rag_retriever_bundle 返回 None → data 追加 degradation 事件（修复前静默）。"""
         data = self._run_agent(None)
 
         events = data.get("_stream_degradation_events")
@@ -142,9 +148,7 @@ class ModeHandlerYieldWiringTests(SimpleTestCase):
             mock.patch.object(
                 ChatService,
                 "_rag_service",
-                new=SimpleNamespace(
-                    user_id=1, get_rag_retriever=mock.AsyncMock(return_value=retriever_value)
-                ),
+                new=_rag_service_stub(retriever_value),
                 create=True,
             ),
         ]

@@ -2,10 +2,10 @@
 上下文工程服务
 
 从 chat_service.py 拆分出的上下文管理逻辑：
-- 上下文压缩
-- 上下文工程（结构化上下文构建）
-- Checkpointer 模式下的注入检测和预算检查
+- 上下文工程（结构化上下文构建：压缩、裁剪与预算检查）
+- 记忆注入上下文获取（get_injection_context）
 - 研究上下文加载与压缩
+- 上下文工程降级事件的用户可见文案构建
 """
 
 import logging
@@ -26,9 +26,8 @@ def build_context_degradation_events(metadata: dict[str, Any]) -> list[dict[str,
     - compression_degraded：摘要质量门禁不达标，已降级为【原文关键片段】保留；
     - budget_trimmed.trimmed：压缩与相关性筛选后仍超预算，最终裁剪了最旧历史。
 
-    消费方：chat_service._build_stream_agent_and_input（追加进
-    _stream_degradation_events）与 stream/fallback.stream_without_tools（直接
-    yield degradation 事件），前端按 type=degradation 展示提示。
+    消费方：stream/fallback.stream_without_tools（直接 yield degradation 事件），
+    前端按 type=degradation 展示提示。
     """
     events: list[dict[str, str]] = []
     if metadata.get("compression_degraded"):

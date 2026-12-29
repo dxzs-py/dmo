@@ -40,9 +40,6 @@ MAX_SUBAGENT_DEPTH: int = DEFAULT_MAX_AGENT_DEPTH
 # 本名保留为对外导出别名（subagent_runtime/__init__.py 导出面不变）。
 MAX_SUBAGENT_ROUNDS = AGENT_RECURSION_LIMIT_SUBAGENT
 
-# 判定函数别名：兼容既有内部调用点（原 _get_max_subagent_depth）。
-_get_max_subagent_depth = get_max_agent_depth
-
 
 class SubAgentRuntime:
     """子 Agent 运行时外壳（唯一入口）。
@@ -169,9 +166,9 @@ class SubAgentRuntime:
             SubAgentInstance（thread_id + status=running）。
         """
         depth = await self._resolve_depth(parent_thread_id)
-        if depth > _get_max_subagent_depth():
+        if depth > get_max_agent_depth():
             raise SubAgentNestingLimitError(
-                f"子代理嵌套深度超限（max={_get_max_subagent_depth()}，当前将达={depth}）"
+                f"子代理嵌套深度超限（max={get_max_agent_depth()}，当前将达={depth}）"
             )
 
         # C14 协作式取消配套：已被终止（failed 终态）的父线程不得再派生子代理，

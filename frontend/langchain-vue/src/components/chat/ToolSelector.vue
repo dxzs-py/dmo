@@ -51,8 +51,6 @@ function splitModelValue(val) {
   const mcp = []
 
   for (const name of safeVal) {
-    // 旧版技能选择残留（skill_ 前缀）已无装配语义，技能默认全部可用，直接忽略
-    if (name.startsWith('skill_')) continue
     if (mcpNames.has(name)) {
       mcp.push(name)
     } else {

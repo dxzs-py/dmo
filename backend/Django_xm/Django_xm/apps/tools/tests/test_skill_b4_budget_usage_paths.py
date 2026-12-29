@@ -13,14 +13,16 @@ import django
 
 django.setup()
 
-from unittest import TestCase, mock
+from unittest import mock
+
+from django.test import SimpleTestCase, TestCase
 
 from Django_xm.apps.agent_hub.builders._common import _truncate_skill_listing
 from Django_xm.apps.tools.skills.paths_middleware import SkillPathsMiddleware, path_matches
 from Django_xm.apps.tools.skills.usage import get_invocation_counts_sync, record_invocation_sync
 
 
-class SkillListingBudgetTests(TestCase):
+class SkillListingBudgetTests(SimpleTestCase):
     def test_all_names_always_present(self):
         skills = [{"name": f"skill-{i}", "description": "x" * 500} for i in range(20)]
         lines = _truncate_skill_listing(skills, {}, max_chars=2000, max_desc_chars=100)
@@ -84,7 +86,7 @@ class SkillUsageTests(TestCase):
             self.assertEqual(get_invocation_counts_sync(7), {})
 
 
-class PathMatchingTests(TestCase):
+class PathMatchingTests(SimpleTestCase):
     def test_glob_patterns(self):
         self.assertTrue(path_matches("src/api/**", "src/api/user.py"))
         self.assertTrue(path_matches("src/api/**", "src/api/v2/handler.py"))

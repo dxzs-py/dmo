@@ -28,6 +28,8 @@ import django
 
 django.setup()
 
+from django.test import TestCase
+
 from Django_xm.apps.knowledge.services.index_service import IndexManager
 from Django_xm.apps.knowledge.vector_store.base import VectorStoreBackend
 
@@ -86,7 +88,7 @@ class NativeScoreSemanticsTests(unittest.TestCase):
             self.assertEqual(manager.get_score_semantics("user_1_kb"), "similarity")
 
 
-class UnconditionalSaveTests(unittest.TestCase):
+class UnconditionalSaveTests(TestCase):
     """C-1arch：写路径无条件调用 backend.save，IndexManager 零 store_type 硬判。"""
 
     def test_add_documents_calls_save_for_non_pg_backend(self):

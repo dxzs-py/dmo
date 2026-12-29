@@ -230,8 +230,6 @@ def get_degraded_tools(
         tool_name = getattr(tool, "name", getattr(tool, "__name__", str(tool)))
         if tool_name in keep_names:
             result.append(tool)
-        elif tool_name.startswith("skill_") and tool_name in removable:
-            continue  # 移除 skill 工具
         elif tool_name in removable:
             continue  # 移除可移除工具
         else:

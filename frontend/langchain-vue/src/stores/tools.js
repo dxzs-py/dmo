@@ -78,7 +78,6 @@ export const useToolsStore = defineStore('tools', () => {
 
   const invalidateLangchainTools = () => { langchainLoaded.value = false }
   const invalidateMcpServers = () => { mcpLoaded.value = false }
-  const invalidateSkills = () => { skillLoaded.value = false }
 
   const clearAll = () => {
     langchainTools.value = []
@@ -117,7 +116,6 @@ export const useToolsStore = defineStore('tools', () => {
     loadSkills,
     invalidateLangchainTools,
     invalidateMcpServers,
-    invalidateSkills,
     clearAll,
   }
 })

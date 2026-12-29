@@ -941,7 +941,7 @@ def sync_approval_state_to_chat_message(approval: Approval, state: str) -> bool:
         # 前端刷新后 approval UI 字段（title/description/operation 等）缺失。
         # 删除静默返回，让 tool_calls 为空时也进入重建逻辑，确保 approval 字段及时落库。
         # 同时覆盖 tool_calls 非空但未找到匹配项的场景（tool_call_id 不匹配）。
-        # finally 块保存时 merge_existing_approval_fields 会保留此 approval 字段。
+        # 重建条目随下方 chat_msg.tool_calls 一并落库，审批状态以 DB 为准。
         approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
         tool_call_id = approval_extra.get("tool_call_id") or approval.interrupt_id
         target_tc = {

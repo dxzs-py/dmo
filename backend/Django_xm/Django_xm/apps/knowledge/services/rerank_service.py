@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from langchain_core.documents import Document
@@ -115,22 +114,3 @@ def rerank_documents(
         ]
 
     return reranked[:limit]
-
-
-async def rerank_documents_async(
-    docs: list[Document],
-    query: str,
-    top_n: int,
-    *,
-    model: str | None = None,
-    score_threshold: float | None = None,
-) -> list[Document]:
-    """异步包装：精排为 CPU/ONNX 推理，经 to_thread 离开事件循环。"""
-    return await asyncio.to_thread(
-        rerank_documents,
-        docs,
-        query,
-        top_n,
-        model=model,
-        score_threshold=score_threshold,
-    )

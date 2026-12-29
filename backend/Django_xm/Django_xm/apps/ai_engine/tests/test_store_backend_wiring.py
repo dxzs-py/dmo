@@ -98,6 +98,12 @@ class GetStoreBranchSelectionTests(SimpleTestCase):
 class PostgresStoreDegradationTests(SimpleTestCase):
     """真降级路径保留：langgraph-store-postgres 不可用 → InMemoryStore + error 告警。"""
 
+    def setUp(self):
+        # 隔离模块级 store 缓存：避免前序测试缓存的 PostgresStore 使降级分支失效
+        self._cache_patcher = mock.patch.object(checkpointer_factory, "_store_cache", OrderedDict())
+        self._cache_patcher.start()
+        self.addCleanup(self._cache_patcher.stop)
+
     def test_missing_package_falls_back_to_memory_store_with_error_log(self):
         # sys.modules 置 None 使 `from langgraph.store.postgres import PostgresStore` 抛 ImportError
         with mock.patch.dict(

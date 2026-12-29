@@ -17,7 +17,6 @@ __all__ = [
     "get_linked_research_tasks_including_deleted",
     "get_research_task_for_context",
     "get_research_task_manager",
-    "get_research_version_chain",
     "get_user_research_task_ids",
     "update_research_task_fields",
     "update_research_task_model_and_tokens",
@@ -60,20 +59,6 @@ def get_research_task_manager():
     from .task_manager import get_task_manager
 
     return get_task_manager()
-
-
-def get_research_version_chain(task_id: str) -> list:
-    """获取研究任务的版本链"""
-    from Django_xm.apps.research.models import ResearchTask
-
-    try:
-        task = ResearchTask.objects.filter(task_id=task_id, is_deleted=False).first()
-        if task:
-            return task.version_chain
-    except Exception:
-        # 数据库读取失败时返回空列表，不影响调用方
-        logger.debug("获取研究任务 %s 版本链失败", task_id)
-    return []
 
 
 def user_owns_research_task(task_id: str, user) -> bool:

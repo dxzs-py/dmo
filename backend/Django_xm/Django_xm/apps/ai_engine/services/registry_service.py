@@ -138,12 +138,6 @@ def get_provider_models(provider_id: str) -> list[str]:
     return [m["name"] if isinstance(m, dict) else m for m in cfg.get("models", [])]
 
 
-def get_provider_default_model(provider_id: str) -> str:
-    """获取某个 provider 的默认模型名"""
-    cfg = get_provider_config(provider_id)
-    return cfg.get("default_model", "")
-
-
 def is_provider_valid(provider_id: str) -> bool:
     """判断 provider_id 是否存在于注册表中"""
     return provider_id in get_model_registry()
@@ -241,8 +235,3 @@ def is_provider_available(provider_id: str) -> bool:
         return bool(base_url)
     api_key = getattr(app_cfg, key_attr, "")
     return bool(api_key and api_key.strip())
-
-
-def get_available_providers() -> list[str]:
-    """获取所有可用的 provider_id 列表（API key 已配置）"""
-    return [pid for pid in get_all_provider_ids() if is_provider_available(pid)]

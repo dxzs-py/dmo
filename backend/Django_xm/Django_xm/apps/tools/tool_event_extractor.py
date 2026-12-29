@@ -16,11 +16,6 @@
 - 无上下文依赖：只处理传入的 message，不依赖 thread_id / subagent_type 等。
 - 可独立测试：顶层仅依赖 stdlib，Django_xm.* 全部懒加载，模块可在无 Django 运行时下导入。
 - 幂等去重：通过 ``seen_tool_call_ids`` 保证同一 ``tool_call_id`` 的 PENDING 只发射一次。
-
-兼容入口：
-- ``extract_tool_events_from_message(msg, seen_tool_call_ids, accumulated_messages)``
-  为无状态适配函数，委托到同一份 ``ToolEventExtractor`` 核心逻辑（保留兼容入口，
-  禁止双份实现）。
 """
 
 import json
@@ -580,28 +575,3 @@ class ToolEventExtractor:
         """丢弃早于当前轮次的暂存/映射项，避免跨轮次污染与内存增长。"""
         self._staged = {k: v for k, v in self._staged.items() if k[0] >= current_round}
         self._index_to_id = {k: v for k, v in self._index_to_id.items() if k[0] >= current_round}
-
-
-def extract_tool_events_from_message(
-    message: Any,
-    seen_tool_call_ids: set,
-    accumulated_messages: list,
-) -> list[dict[str, Any]]:
-    """从单条流式消息中提取工具事件（无状态兼容入口）。
-
-    委托到唯一实现 ``ToolEventExtractor``，保持原有签名与行为不变。
-    生产链路（chat / research）统一使用有状态 ``ToolEventExtractor``；本入口保留
-    兼容，供按旧签名调用时复用。
-
-    Args:
-        message: 流式消息，预期为 AIMessage / AIMessageChunk / ToolMessage 之一。
-        seen_tool_call_ids: 已发射 PENDING 的 tool_call_id 集合（就地修改）。
-        accumulated_messages: 累积的消息列表，用于 ToolMessage 阶段回查参数（就地追加）。
-
-    Returns:
-        事件列表，字段与 :meth:`ToolEventExtractor.feed` 一致。
-    """
-    return ToolEventExtractor(
-        accumulated_messages=accumulated_messages,
-        seen_tool_call_ids=seen_tool_call_ids,
-    ).feed(message)

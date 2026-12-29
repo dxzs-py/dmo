@@ -188,7 +188,7 @@ class SandboxExecutor:
             return False
 
         # HIGH 级：显式等级或高危子串命中 → 强制沙箱（任务级开关不参与）
-        is_high_risk = risk_level == "high" or _is_high_risk_command(command)
+        is_high_risk = risk_level == "high" or is_high_risk_command(command)
         if is_high_risk:
             return True
 
@@ -230,7 +230,7 @@ class SandboxExecutor:
 
         # HIGH 级（显式 risk_level 或高危子串）强制沙箱：任务级开关不参与（S-02），
         # Docker 不可用时 fail-closed 报错，绝不静默降级本机
-        is_high_risk = risk_level == "high" or _is_high_risk_command(command)
+        is_high_risk = risk_level == "high" or is_high_risk_command(command)
         if not enable_sandbox and not is_high_risk:
             return self._execute_local(command, working_dir, timeout)
 
@@ -675,9 +675,6 @@ HIGH_RISK_COMMAND_PATTERNS: tuple[str, ...] = (
     "write",
 )
 
-# 兼容别名（历史引用；新代码一律使用公开名）
-_HIGH_RISK_PATTERNS = HIGH_RISK_COMMAND_PATTERNS
-
 
 def is_high_risk_command(command: str) -> bool:
     """HIGH 级命令检测（权威实现，沙箱路由兜底 + 审批评级同源）。
@@ -698,10 +695,6 @@ def is_high_risk_command(command: str) -> bool:
     # 大写 R，在小写化命令上永远无法命中）
     cmd_normalized = " ".join(cmd_lower.split())
     return any(" ".join(pattern.lower().split()) in cmd_normalized for pattern in HIGH_RISK_COMMAND_PATTERNS)
-
-
-# 兼容别名（历史引用；新代码一律使用公开名）
-_is_high_risk_command = is_high_risk_command
 
 
 # 模块级单例

@@ -306,28 +306,6 @@ async def _load_mcp_tools_async(
         return []
 
 
-def get_all_available_tool_info() -> list[dict[str, Any]]:
-    tools = get_all_tools()
-    result = []
-    seen = set()
-    for tool in tools:
-        if tool.name in seen:
-            continue
-        seen.add(tool.name)
-        meta = getattr(tool, "metadata", None) or {}
-        result.append(
-            {
-                "name": tool.name,
-                "description": tool.description or "",
-                "tier": meta.get("tier", "extended"),
-                "visibility": meta.get("visibility", "selectable"),
-                "category": meta.get("category", "other"),
-                "source": "system",
-            }
-        )
-    return result
-
-
 async def get_tools_for_request_async(
     use_tools: bool = True,
     use_web_search: bool = False,
@@ -364,11 +342,9 @@ async def get_tools_for_request_async(
             except Exception:
                 logger.debug("查询用户自定义工具名失败，回退到空集合")
 
-        # 旧版技能选择残留（skill_ 前缀）无装配语义，明确排除，避免误判为 MCP 工具名
-        legacy_skill_names = {n for n in selected_set if n.startswith("skill_")}
-        known_names = builtin_names | custom_names | legacy_skill_names
+        known_names = builtin_names | custom_names
         mcp_selected = selected_set - known_names
-        builtin_selected = (selected_set - legacy_skill_names) & builtin_names
+        builtin_selected = selected_set & builtin_names
 
         tools = [t for t in get_all_tools() if t.name in builtin_selected]
 
@@ -790,7 +766,6 @@ __all__ = [
     "fs_search_files",
     "fs_write_file",
     "get_all_advanced_tools",
-    "get_all_available_tool_info",
     "get_all_basic_tools",
     "get_all_tools",
     "get_attachment_rag_tools",

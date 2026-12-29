@@ -125,7 +125,7 @@ def get_subagent_concurrency_semaphore() -> threading.BoundedSemaphore:
     """获取进程级并发槽信号量（惰性创建，容量在首次使用时定格）。
 
     惰性初始化：避免 import 期强依赖 Django settings（与
-    runtime._get_max_subagent_depth 同源考量）。
+    get_max_agent_depth 同源考量）。
     """
     global _semaphore  # noqa: PLW0603 - 进程级单例惰性初始化（标准双检锁模式）
     if _semaphore is None:

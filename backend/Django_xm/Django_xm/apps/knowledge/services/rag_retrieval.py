@@ -3,26 +3,22 @@
 
 提供两个核心能力：
 1. load_attachment_documents - 从附件 ID 列表加载 Document 分块并估算 token 数
-2. UnifiedRagPipeline - 4 步检索管线（检索 → 3 级降级 → 格式化输出）
+2. UnifiedRagPipeline - 检索管线（初始检索 → Level 1 降级）
 
 Pipeline 流程:
     Step 1: 通过 BaseRetriever 执行初始搜索 (threshold 来自 config, k 来自 config)
-    Step 2: 3 级降级链
-        Level 0: 初始搜索命中，直接使用结果
-        Level 1: 扩展向量检索 + FlashRank 重排序（需要 InMemoryVectorStore）
-        Level 2: 附件全文注入 (token < threshold) / 结构化提示 (token >= threshold)
-    Step 3: 格式化输出
+    Step 2: 无结果时 Level 1 降级：扩展向量检索 + FlashRank 重排序（需要 InMemoryVectorStore）
 
 核心入口:
-    - search_with_retriever(): 接受任意 BaseRetriever，执行完整管线
-    - search(): 兼容旧接口，内部构建 InMemoryVectorStore 后委托给 search_with_retriever()
+    - retrieve_documents_from_retriever(): 基于 BaseRetriever 检索文档（含 Level 1 降级）
+    - retrieve_documents(): 基于 documents 列表构建 InMemoryVectorStore 后检索文档
+    - search_scored(): 统一原始打分检索内核（Level 0）
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass, field
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -58,15 +54,6 @@ try:
     ADVANCED_RETRIEVERS_AVAILABLE = True
 except ImportError:
     ADVANCED_RETRIEVERS_AVAILABLE = False
-
-# ── 常量 ───────────────────────────────────────────────────────────────────────
-
-# B11：多库并行检索单进程线程上限（对齐 views_rag.SearchAllView 的 SEARCH_ALL_MAX_WORKERS）
-MULTI_KB_MAX_WORKERS = 8
-# B11：multi-KB 检索工具输出单文档内容截断上限（对齐 strict_rag_chain 单文档 800 字符截断口径）
-_MULTI_KB_DOC_MAX_CHARS = 800
-_MULTI_KB_TRUNCATED_TAG = "...[内容已截断]"
-
 
 # ── Token 估算 ──────────────────────────────────────────────────────────────────
 
@@ -303,50 +290,21 @@ def rrf_fuse(
 # ── 统一 RAG 检索管线 ───────────────────────────────────────────────────────────
 
 
-@dataclass
-class PipelineSearchResult:
-    """UnifiedRagPipeline 检索结构化结果（Task 4/B2）。
-
-    此前 search_with_retriever 以格式化字符串承载全部语义，调用方只能靠
-    正文子串（"未找到" 等）猜状态——文档正文含"未找到"即误判，且异常文案
-    "检索过程中发生错误"会被当知识内容加前缀回灌 LLM。结构化后状态判定
-    只读 status，禁止再依赖 text 内容。
-
-    status 语义：
-    - "ok"：检索命中（含 Level 1/2 降级命中），text 为可交给 LLM 的检索内容，
-      docs 携带原始文档，degradation_level 标明降级深度（0/1/2）
-    - "empty"：检索正常执行但无命中，text 为受控空结果文案（不得作为知识内容包装）
-    - "error"：检索过程异常，error 携带原始错误摘要，text 为受控错误文案
-    """
-
-    status: str
-    text: str
-    docs: list[Document] = field(default_factory=list)
-    degradation_level: int = 0
-    error: str | None = None
-
-    @property
-    def is_ok(self) -> bool:
-        return self.status == "ok"
-
-
 class UnifiedRagPipeline:
-    """统一 RAG 检索管线（无状态、4 步流程）。
+    """统一 RAG 检索管线（无状态）。
 
     设计为无状态：每次调用时根据传入的 retriever 或 documents 执行检索。
     不持有任何跨请求状态，线程安全。
 
     核心入口:
-        - search_with_retriever(): 接受任意 BaseRetriever，执行完整管线
-        - search(): 兼容旧接口，内部构建 InMemoryVectorStore 后委托
+        - retrieve_documents_from_retriever(): 基于 BaseRetriever 检索文档（含 Level 1 降级）
+        - retrieve_documents(): 基于 documents 列表构建 InMemoryVectorStore 后检索文档
+        - search_scored(): 统一原始打分检索内核（Level 0）
 
     Pipeline:
         1. 通过 BaseRetriever 执行初始搜索
-        2. 3 级降级链
-            Level 0: 初始命中 → 直接格式化
-            Level 1: 扩展向量检索 + FlashRank 重排序
-            Level 2: 全文注入 / 结构化提示
-        3. 格式化输出
+        2. 无结果 → Level 1 降级（扩展向量检索 + FlashRank 重排序）
+        3. 仍无结果 → 返回空列表（调用方决定后续降级）
     """
 
     def __init__(self, embeddings: Embeddings | None = None, scenario: str = "attachment"):
@@ -354,9 +312,9 @@ class UnifiedRagPipeline:
 
         Args:
             embeddings: Embeddings 实例，为 None 时按需从 embedding_service 获取。
-                        仅在兼容模式（search/retrieve_documents 构建 InMemoryVectorStore）时需要。
+                        仅在 retrieve_documents 构建 InMemoryVectorStore 时需要。
             scenario: 检索场景，"attachment"（附件）或 "knowledge_base"（知识库），
-                      决定空结果与降级文案
+                      决定降级文案
         """
         if scenario not in ("attachment", "knowledge_base"):
             raise ValueError(f"不支持的场景: {scenario}")
@@ -375,95 +333,8 @@ class UnifiedRagPipeline:
         return self._embeddings
 
     # ═══════════════════════════════════════════════════════════════════════════════
-    # 新核心入口: 基于 BaseRetriever
+    # 核心入口: 基于 BaseRetriever
     # ═══════════════════════════════════════════════════════════════════════════════
-
-    def search_with_retriever(
-        self,
-        retriever: BaseRetriever,
-        query: str,
-        vector_store: InMemoryVectorStore | None = None,
-        documents: list[Document] | None = None,
-        total_token_count: int = 0,
-    ) -> PipelineSearchResult:
-        """执行完整 4 步检索管线，返回结构化结果。
-
-        适用于已有 BaseRetriever（如 PGVector retriever）的调用方，
-        不需要构建 InMemoryVectorStore。
-
-        Pipeline:
-            Step 1: retriever.invoke(query) 初始搜索
-            Step 2: 无结果 → Level 1 降级（需 vector_store 做扩展向量检索）
-            Step 3: 仍无结果 → Level 2 降级（需 documents 做全文注入）
-            Step 4: 结构化封装（status: ok/empty/error）
-
-        此方法不会抛出异常；所有错误以 status="error" 结构化返回
-        （Task 4/B2：禁止再以文案字符串承载错误语义）。
-
-        Args:
-            retriever: 任意 BaseRetriever 实例
-            query: 用户查询文本
-            vector_store: InMemoryVectorStore（Level 1 扩展向量检索需要）
-            documents: 原始 Document 列表（Level 2 全文注入需要）
-            total_token_count: 文档总 token 数（用于 Level 2 降级判断）
-
-        Returns:
-            PipelineSearchResult：status 为 ok/empty/error，调用方只读 status
-            判定结果，不得解析 text 内容
-        """
-        query_short = query[:50] + "..." if len(query) > 50 else query
-
-        try:
-            # Step 1: 初始搜索
-            # Task 4/B2：raise_on_error=True 使检索故障（embedding/向量库不可达）
-            # 穿透到本方法 except → status="error"，与"正常检索但无命中"（empty）
-            # 区分——否则工具侧会把故障误报为"知识库中未找到"
-            docs = self._initial_search_from_retriever(retriever, query, raise_on_error=True)
-
-            if docs:
-                logger.info(
-                    f"pipeline=UnifiedRagPipeline degradation_level=0 "
-                    f"query_short={query_short} doc_count={len(docs)} scenario={self._scenario}"
-                )
-                return PipelineSearchResult(
-                    status="ok", text=self._format_output(docs, degradation_level=0),
-                    docs=list(docs), degradation_level=0,
-                )
-
-            # Step 2: Level 1 降级
-            if vector_store is not None:
-                docs = self._degradation_level1_from_retriever(vector_store, query)
-                if docs:
-                    logger.info(
-                        f"pipeline=UnifiedRagPipeline degradation_level=1 "
-                        f"query_short={query_short} doc_count={len(docs)} scenario={self._scenario}"
-                    )
-                    return PipelineSearchResult(
-                        status="ok", text=self._format_output(docs, degradation_level=1),
-                        docs=list(docs), degradation_level=1,
-                    )
-
-            # Step 3: Level 2 降级
-            logger.info(
-                f"pipeline=UnifiedRagPipeline degradation_level=2 "
-                f"query_short={query_short} doc_count=0 scenario={self._scenario}"
-            )
-            if documents:
-                return PipelineSearchResult(
-                    status="ok", text=self._degradation_level2(documents, total_token_count),
-                    docs=list(documents), degradation_level=2,
-                )
-
-            # 无文档可用：受控空结果应答
-            if self._scenario == "knowledge_base":
-                return PipelineSearchResult(status="empty", text="知识库中未找到与您问题相关的信息。")
-            return PipelineSearchResult(status="empty", text="当前会话无可用附件，且未检索到相关内容。")
-
-        except Exception as e:
-            logger.exception("search_with_retriever 异常")
-            return PipelineSearchResult(
-                status="error", text="检索过程中发生错误，请稍后重试。", error=str(e)
-            )
 
     def retrieve_documents_from_retriever(
         self,
@@ -617,61 +488,8 @@ class UnifiedRagPipeline:
             )
 
     # ═══════════════════════════════════════════════════════════════════════════════
-    # 兼容入口: 基于 documents 列表（构建 InMemoryVectorStore 后委托）
+    # 基于 documents 列表（构建 InMemoryVectorStore 后委托）
     # ═══════════════════════════════════════════════════════════════════════════════
-
-    def search(
-        self,
-        query: str,
-        documents: list[Document],
-        total_token_count: int = 0,
-    ) -> str:
-        """兼容旧接口：从 documents 构建 InMemoryVectorStore 后执行完整检索管线。
-
-        此方法不会抛出异常，所有错误均转为用户可读字符串（附件链路既有
-        字符串契约，attachment_rag 等调用方不变；结构化消费方应改用
-        search_with_retriever 读 PipelineSearchResult.status）。
-
-        Args:
-            query: 用户查询文本
-            documents: Document 列表（通常来自 load_attachment_documents）
-            total_token_count: 文档总 token 数（用于 Level 2 降级判断）
-
-        Returns:
-            格式化后的检索结果字符串
-        """
-        if not documents:
-            if self._scenario == "knowledge_base":
-                return "知识库中暂无文档，请先上传文档。"
-            return "当前会话无可用附件。"
-
-        try:
-            # 构建 InMemoryVectorStore
-            try:
-                embeddings = self._ensure_embeddings()
-                vector_store = InMemoryVectorStore.from_documents(documents, embeddings)
-            except Exception as e:
-                logger.warning(f"构建向量索引失败: {e}，回退到全文注入")
-                return self._fallback_full_text(documents, total_token_count)
-
-            # 创建 retriever 并委托
-            # C2/KV-1：core 1.5.4 的 similarity_score_threshold 抛 NotImplementedError，
-            # 改用应用层阈值过滤适配器（阈值检索自本修复起才真实生效）
-            retriever = _ScoreThresholdRetriever(
-                vector_store,
-                k=settings.rag_initial_k,
-                score_threshold=get_rag_runtime_settings()["score_threshold"],
-            )
-            return self.search_with_retriever(
-                retriever=retriever,
-                query=query,
-                vector_store=vector_store,
-                documents=documents,
-                total_token_count=total_token_count,
-            ).text
-        except Exception:
-            logger.exception("UnifiedRagPipeline.search 异常")
-            return "检索过程中发生错误，请稍后重试。"
 
     def retrieve_documents(
         self,
@@ -852,113 +670,6 @@ class UnifiedRagPipeline:
         reranked = rerank_documents(all_docs, query, limit)
         logger.debug(f"Level 1 精排: {len(all_docs)} -> {len(reranked)}")
         return reranked
-
-    # ═══════════════════════════════════════════════════════════════════════════════
-    # Level 2: 全文 / 结构化提示
-    # ═══════════════════════════════════════════════════════════════════════════════
-
-    def _degradation_level2(self, documents: list[Document], total_token_count: int) -> str:
-        """Level 2 降级: 根据 token 规模返回全文或结构化提示。"""
-        source_label = "知识库" if self._scenario == "knowledge_base" else "附件"
-
-        if 0 < total_token_count < settings.rag_fulltext_token_threshold:
-            # 小文档: 返回全文
-            full_text = "\n\n".join(doc.page_content for doc in documents)
-            return f"未匹配到相关片段，以下基于{source_label}全文整理：\n\n{full_text}"
-
-        # 大文档或未知 token: 返回结构化提示
-        return self._build_structured_hint(documents, total_token_count)
-
-    # ═══════════════════════════════════════════════════════════════════════════════
-    # 格式化输出
-    # ═══════════════════════════════════════════════════════════════════════════════
-
-    @staticmethod
-    def _format_output(docs: list[Document], degradation_level: int = 0) -> str:
-        """格式化检索结果为字符串。"""
-        if not docs:
-            return "未找到相关文档。"
-
-        parts: list[str] = []
-
-        if degradation_level == 1:
-            parts.append("未匹配到高度相关片段，以下为扩展检索结果：\n")
-
-        for doc in docs:
-            source = doc.metadata.get("original_name", doc.metadata.get("source", "未知"))
-            parts.append(f"[来源: {source}]\n{doc.page_content}")
-
-        return "\n\n".join(parts)
-
-    @staticmethod
-    def _truncate_doc_content(doc: Document, max_chars: int = _MULTI_KB_DOC_MAX_CHARS) -> Document:
-        """单文档内容截断（B11，O18 起委托 context_format 单源）。
-
-        multi-KB 工具输出侧防全文注入撑爆下游 LLM 上下文；截断上限 800 字符，
-        与 strict_rag_chain._FORMAT_DOC_MAX_CHARS 同一口径。
-        """
-        from Django_xm.apps.knowledge.services.context_format import truncate_document
-
-        return truncate_document(doc, max_chars)
-
-    def _build_structured_hint(self, documents: list[Document], total_token_count: int) -> str:
-        """构建结构化提示（文档过大时）。
-
-        按场景区分：
-        - attachment: 附件 ID + 文件列表 + attachment_reader 引导
-        - knowledge_base: 文档来源列表，无额外工具引导
-        """
-        token_display = f"约 {total_token_count}" if total_token_count > 0 else "未知"
-
-        if self._scenario == "knowledge_base":
-            source_names: list[str] = []
-            seen: set[str] = set()
-            for doc in documents:
-                name = doc.metadata.get("source") or "未知"
-                if name not in seen:
-                    seen.add(name)
-                    source_names.append(name)
-            file_list = "\n".join(f"  - {name}" for name in source_names)
-            return (
-                f"未检索到与您问题相关的片段。\n"
-                f"知识库包含以下文档：\n"
-                f"{file_list}\n"
-                f"总规模约 {token_display} token。\n"
-                f"知识库中未找到与您问题相关的信息。"
-            )
-
-        # 附件场景：收集附件信息
-        file_map: dict[int, str] = {}
-        for doc in documents:
-            att_id = doc.metadata.get("attachment_id")
-            name = doc.metadata.get("original_name", "未知")
-            if att_id is not None and att_id not in file_map:
-                file_map[att_id] = name
-            elif att_id is None and "未知" not in file_map.values():
-                file_map[-1] = name
-
-        file_list = "\n".join(
-            f"  - [{att_id}] {name}" for att_id, name in file_map.items() if att_id != -1
-        )
-        if not file_list:
-            file_list = "\n".join(f"  - {name}" for name in file_map.values())
-
-        return (
-            f"未检索到与您问题相关的片段。\n"
-            f"附件信息：\n"
-            f"{file_list}\n"
-            f"总规模约 {token_display} token。\n"
-            f"如需基于全文分析，请调用 attachment_reader 工具读取指定附件。"
-        )
-
-    def _fallback_full_text(self, documents: list[Document], total_token_count: int) -> str:
-        """索引构建失败时的全文回退。"""
-        source_label = "知识库" if self._scenario == "knowledge_base" else "附件"
-
-        if 0 < total_token_count < settings.rag_fulltext_token_threshold:
-            full_text = "\n\n".join(doc.page_content for doc in documents)
-            return f"向量索引构建失败，以下基于{source_label}全文整理：\n\n{full_text}"
-        return self._build_structured_hint(documents, total_token_count)
 
 
 # ── 多路查询融合（Phase 2） ─────────────────────────────────────────────────────

@@ -6,7 +6,7 @@
 - create_deep_agent 的 kwargs 不再含 skills 键
 - deep_builder 不再有目录 symlink/copy（_resolve_skills 删除）
 - 研究路径 system_prompt 也注入 L1 技能清单（含自定义 prompt 场景）
-- 旧 skill_ 前缀选择残留不触发 MCP 工具加载
+- 非内置/自定义工具的 selected_tools 名称按 MCP 候选处理（触发 MCP 加载）
 """
 
 import os
@@ -81,8 +81,8 @@ class SkillToolAssemblyTests(TestCase):
         self.assertIn("demo-skill", system_prompt)
         self.assertIn("自定义研究 prompt", system_prompt)
 
-    def test_legacy_skill_prefix_not_treated_as_mcp(self):
-        """历史 selected_tools 中的 skill_xxx 不触发 MCP 加载尝试。"""
+    def test_unknown_selected_tool_triggers_mcp_loading(self):
+        """selected_tools 中非内置/自定义工具名按 MCP 候选处理，触发 MCP 加载。"""
         import asyncio
 
         with mock.patch("Django_xm.apps.tools._load_mcp_tools_async", new_callable=mock.AsyncMock) as mcp:
@@ -90,8 +90,8 @@ class SkillToolAssemblyTests(TestCase):
                 get_tools_for_request_async(
                     use_tools=True,
                     use_mcp=False,
-                    selected_tools=["skill_legacy-demo"],
+                    selected_tools=["mcp_demo_tool"],
                     user_id=None,
                 )
             )
-        mcp.assert_not_called()
+        mcp.assert_awaited_once()

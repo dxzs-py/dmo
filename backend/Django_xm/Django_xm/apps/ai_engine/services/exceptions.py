@@ -13,10 +13,8 @@ LangChain 官方异常层次：
 - LCAgentException (项目基类)
   - ModelCallError: 模型调用失败
   - AgentExecutionError: Agent 执行失败
-  - RAGRetrievalError: RAG 检索失败
   - GuardrailsValidationError: Guardrails 验证失败
   - RateLimitExceededError: 速率限制超限
-  - CheckpointError: 状态持久化失败
   - AgentCreationError: Agent 创建/初始化失败（含 checkpointer 注入失败）
 """
 
@@ -123,24 +121,6 @@ class AgentCreationError(LCAgentException):
         )
 
 
-class RAGRetrievalError(LCAgentException):
-    """RAG 检索失败"""
-
-    DEFAULT_USER_MESSAGE = "知识检索失败，请稍后重试"
-
-    def __init__(self, message: str, index_name: str = "", **kwargs):
-        details = dict(kwargs.pop("details", None) or {})
-        recoverable = kwargs.pop("recoverable", True)
-        user_message = kwargs.pop("user_message", None)
-        super().__init__(
-            message,
-            error_code="RAG_RETRIEVAL_ERROR",
-            details={"index_name": index_name, **details, **kwargs},
-            recoverable=recoverable,
-            user_message=user_message,
-        )
-
-
 class GuardrailsValidationError(LCAgentException):
     """Guardrails 验证失败"""
 
@@ -170,24 +150,6 @@ class RateLimitExceededError(LCAgentException):
             error_code="RATE_LIMIT_EXCEEDED",
             recoverable=True,
             **kwargs,
-        )
-
-
-class CheckpointError(LCAgentException):
-    """状态持久化失败"""
-
-    DEFAULT_USER_MESSAGE = "状态保存失败，请稍后重试"
-
-    def __init__(self, message: str, backend: str = "", **kwargs):
-        details = dict(kwargs.pop("details", None) or {})
-        recoverable = kwargs.pop("recoverable", True)
-        user_message = kwargs.pop("user_message", None)
-        super().__init__(
-            message,
-            error_code="CHECKPOINT_ERROR",
-            details={"backend": backend, **details, **kwargs},
-            recoverable=recoverable,
-            user_message=user_message,
         )
 
 

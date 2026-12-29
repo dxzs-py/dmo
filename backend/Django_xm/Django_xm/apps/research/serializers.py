@@ -17,7 +17,6 @@ class ResearchStartSerializer(serializers.Serializer):
         min_length=1, max_length=10000, required=True, help_text="研究问题（最长 10000 字符）"
     )
     thread_id = serializers.CharField(required=False, allow_null=True, help_text="自定义线程 ID（可选）")
-    task_id = serializers.CharField(required=False, allow_null=True, help_text="任务 ID（已废弃，使用 thread_id）")
     research_depth = serializers.CharField(default="standard", help_text="研究深度：basic / standard / comprehensive")
     use_web_search = serializers.BooleanField(default=True, required=False, help_text="是否启用网络搜索")
     use_doc_analysis = serializers.BooleanField(default=False, required=False, help_text="是否启用文档分析")

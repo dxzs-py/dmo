@@ -120,10 +120,10 @@ class TestResolveFilesystemContext(_ClearFsCacheMixin):
         write_tool = FsWriteFileTool()
         with tempfile.TemporaryDirectory() as tmp, _mock_data_dir(tmp):
             result_a = write_tool._run(
-                "notes/a.md", "A", "sess-a", _ctx(thread_id="sess-a", user_id=7, session_id="sess-a")
+                "notes/a.md", "A", _ctx(thread_id="sess-a", user_id=7, session_id="sess-a")
             )
             result_b = write_tool._run(
-                "notes/b.md", "B", "sess-b", _ctx(thread_id="sess-b", user_id=8, session_id="sess-b")
+                "notes/b.md", "B", _ctx(thread_id="sess-b", user_id=8, session_id="sess-b")
             )
             self.assertIn("成功", result_a)
             self.assertIn("成功", result_b)
@@ -144,7 +144,7 @@ class TestAbsolutePathWriteNotAffected(_ClearFsCacheMixin):
         with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as data_dir:
             target = Path(outside) / "outside.md"
             with _mock_data_dir(data_dir):
-                result = tool._run(str(target), "hello", "sess-1", _ctx(thread_id="sess-1"))
+                result = tool._run(str(target), "hello", _ctx(thread_id="sess-1"))
             self.assertIn("错误", result)
             self.assertIn("拒绝访问", result)
             self.assertFalse(target.exists())
@@ -155,7 +155,7 @@ class TestAbsolutePathWriteNotAffected(_ClearFsCacheMixin):
         with tempfile.TemporaryDirectory() as data_dir:
             target = Path(data_dir) / "chat" / "7" / "sess-1" / "reports" / "report.md"
             with _mock_data_dir(data_dir):
-                result = tool._run(str(target), "hello", "sess-1", _ctx(thread_id="sess-1"))
+                result = tool._run(str(target), "hello", _ctx(thread_id="sess-1"))
             self.assertIn("成功", result)
             self.assertEqual(target.read_text(encoding="utf-8"), "hello")
 
@@ -166,7 +166,7 @@ class TestAbsolutePathWriteNotAffected(_ClearFsCacheMixin):
             secret = Path(outside) / "secret.txt"
             secret.write_text("top secret", encoding="utf-8")
             with _mock_data_dir(data_dir):
-                result = tool._run(str(secret), "sess-1", _ctx(thread_id="sess-1"))
+                result = tool._run(str(secret), _ctx(thread_id="sess-1"))
             self.assertIn("拒绝访问", result)
             self.assertNotIn("top secret", result)
 
@@ -194,7 +194,7 @@ class TestSensitiveFileProtection(_ClearFsCacheMixin):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text("secret content", encoding="utf-8")
                     with _mock_data_dir(data_dir):
-                        result = tool._run(str(target), "sess-1", _ctx(thread_id="sess-1"))
+                        result = tool._run(str(target), _ctx(thread_id="sess-1"))
                     self.assertIn("敏感文件保护清单", result)
                     self.assertNotIn("secret content", result)
 
@@ -205,7 +205,7 @@ class TestSensitiveFileProtection(_ClearFsCacheMixin):
                 with tempfile.TemporaryDirectory() as data_dir:
                     target = Path(data_dir) / "chat" / "7" / "sess-1" / name
                     with _mock_data_dir(data_dir):
-                        result = tool._run(str(target), "evil", "sess-1", _ctx(thread_id="sess-1"))
+                        result = tool._run(str(target), "evil", _ctx(thread_id="sess-1"))
                     self.assertIn("敏感文件保护清单", result)
                     self.assertFalse(target.exists())
 
@@ -215,7 +215,7 @@ class TestSensitiveFileProtection(_ClearFsCacheMixin):
         with tempfile.TemporaryDirectory() as data_dir:
             target = Path(data_dir) / "settings" / "base.py"
             with _mock_data_dir(data_dir):
-                result = tool._run(str(target), "sess-1", _ctx(thread_id="sess-1"))
+                result = tool._run(str(target), _ctx(thread_id="sess-1"))
             self.assertIn("敏感文件保护清单", result)
 
     def test_normal_files_unaffected(self):
@@ -223,8 +223,8 @@ class TestSensitiveFileProtection(_ClearFsCacheMixin):
         write_tool = FsWriteFileTool()
         read_tool = FsReadFileTool()
         with tempfile.TemporaryDirectory() as data_dir, _mock_data_dir(data_dir):
-            write_result = write_tool._run("notes/report.md", "hello", "sess-1", _ctx(thread_id="sess-1"))
-            read_result = read_tool._run("notes/report.md", "sess-1", _ctx(thread_id="sess-1"))
+            write_result = write_tool._run("notes/report.md", "hello", _ctx(thread_id="sess-1"))
+            read_result = read_tool._run("notes/report.md", _ctx(thread_id="sess-1"))
         self.assertIn("成功", write_result)
         self.assertEqual(read_result, "hello")
 
@@ -237,8 +237,8 @@ class TestRelativePathRoundTrip(_ClearFsCacheMixin):
         read_tool = FsReadFileTool()
         config = _ctx(thread_id="sess-1", user_id=7, session_id="sess-1")
         with tempfile.TemporaryDirectory() as tmp, _mock_data_dir(tmp):
-            self.assertIn("成功", tool._run("plan.md", "content", "sess-1", config))
-            self.assertEqual(read_tool._run("plan.md", "sess-1", config), "content")
+            self.assertIn("成功", tool._run("plan.md", "content", config))
+            self.assertEqual(read_tool._run("plan.md", config), "content")
 
     def test_explicit_base_path_roundtrip(self):
         """显式 base_path（DATA_DIR 外，测试/系统集成场景）相对路径仍可用。"""

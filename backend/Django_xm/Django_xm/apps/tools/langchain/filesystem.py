@@ -420,22 +420,18 @@ class FsWriteFileInput(BaseModel):
         description="文件路径，支持相对路径（如'plan.md'、'notes/intro.md'）；绝对路径仅允许数据目录内的文件"
     )
     content: str = Field(description="要写入的内容")
-    thread_id: str = Field(description="线程ID（必填；仅供隔离兼容，实际存储目录由系统会话上下文自动决定）")
 
 
 class FsReadFileInput(BaseModel):
     relative_path: str = Field(description="文件路径，支持相对路径；绝对路径仅允许数据目录内的文件")
-    thread_id: str = Field(description="线程ID（必填；仅供隔离兼容，实际存储目录由系统会话上下文自动决定）")
 
 
 class FsListFilesInput(BaseModel):
     subdirectory: str = Field(default="notes", description="子目录名称（plans/notes/reports/temp）")
-    thread_id: str = Field(description="线程ID（必填；仅供隔离兼容，实际存储目录由系统会话上下文自动决定）")
 
 
 class FsSearchFilesInput(BaseModel):
     keyword: str = Field(description="要搜索的关键词")
-    thread_id: str = Field(description="线程ID（必填；仅供隔离兼容，实际存储目录由系统会话上下文自动决定）")
     subdirectory: str = Field(default="notes", description="要搜索的子目录")
 
 
@@ -447,10 +443,8 @@ class FsWriteFileTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
     - 相对路径写入无需审批
     工具层不参与审批判断。
 
-    目录归属（spec unify-agent-research-display-architecture 后续决策）：
-    相对路径默认落 ``data/chat/{user_id}/{session_id}/``（按用户·会话分组，
-    上下文从 RunnableConfig 注入，忽略 LLM 传入的 thread_id 参数——
-    该参数保留仅为兼容工具 schema 与审批展示，不再决定目录路径）。
+    目录归属：相对路径默认落 ``data/chat/{user_id}/{session_id}/``（按用户·会话
+    分组，上下文从 RunnableConfig 注入）。
     """
 
     name: str = "fs_write_file"
@@ -461,13 +455,13 @@ class FsWriteFileTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
         "适用场景：需要持久化存储中间结果、笔记、计划或报告，跨对话保存数据。"
         "不适用：读取文件（应使用 fs_read_file）、搜索文件内容（应使用 fs_search_files）。"
         "参数：relative_path-文件路径（支持相对路径如'plan.md'；绝对路径仅允许数据目录内的文件，必填），"
-        "content-要写入的文件内容（必填），thread_id-线程ID（必填，系统会话上下文自动决定存储目录，传当前会话标识即可）。"
+        "content-要写入的文件内容（必填）。"
         "边界：禁止使用'..'路径穿越；仅允许写入数据目录内文件；禁止读写 .env、settings.py、私钥等敏感文件；"
         "相对路径自动根据路径匹配子目录（plans/notes/reports/temp）。"
     )
     args_schema: type[BaseModel] = FsWriteFileInput
 
-    def _run(self, relative_path: str, content: str, thread_id: str, config: RunnableConfig = None) -> str:
+    def _run(self, relative_path: str, content: str, config: RunnableConfig = None) -> str:
         """写入文件
 
         审批由 ApprovalMiddleware 统一处理，工具层不参与审批判断。
@@ -491,13 +485,13 @@ class FsReadFileTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
         "读取会话文件系统中指定文件的内容。"
         "适用场景：需要查看之前保存的文件内容、回顾笔记或计划。"
         "不适用：写入文件（应使用 fs_write_file）、浏览目录（应使用 fs_list_files）。"
-        "参数：relative_path-相对路径文件名（必填），thread_id-线程ID（必填，系统会话上下文自动决定存储目录，传当前会话标识即可）。"
+        "参数：relative_path-相对路径文件名（必填）。"
         "边界：禁止使用'..'路径穿越；仅允许读取数据目录内文件；禁止读取 .env、settings.py、私钥等敏感文件；"
         "文件大小限制10MB（超限拒绝读取），内容超过50000字符自动截断；文件不存在时返回错误提示。"
     )
     args_schema: type[BaseModel] = FsReadFileInput
 
-    def _run(self, relative_path: str, thread_id: str, config: RunnableConfig = None) -> str:
+    def _run(self, relative_path: str, config: RunnableConfig = None) -> str:
         fs = self._resolve_filesystem(config)
         result = fs.read_file(relative_path)
         # 判断是否为错误结果
@@ -506,7 +500,7 @@ class FsReadFileTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
             content=result,
             status=ToolStatus.ERROR if is_error else ToolStatus.SUCCESS,
             source="filesystem",
-            metadata={"thread_id": thread_id, "relative_path": relative_path},
+            metadata={"relative_path": relative_path},
         ).to_tool_message()
 
 
@@ -518,13 +512,12 @@ class FsListFilesTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
         "列出会话文件系统中指定子目录下的所有文件，显示文件名、大小和修改时间。"
         "适用场景：需要浏览文件系统中的文件列表、确认文件是否已保存、查看目录结构。"
         "不适用：读取文件内容（应使用 fs_read_file）、搜索文件内容（应使用 fs_search_files）。"
-        "参数：subdirectory-子目录名称（plans/notes/reports/temp，默认'notes'），"
-        "thread_id-线程ID（必填，系统会话上下文自动决定存储目录，传当前会话标识即可）。"
+        "参数：subdirectory-子目录名称（plans/notes/reports/temp，默认'notes'）。"
         "边界：目录不存在时返回提示信息。"
     )
     args_schema: type[BaseModel] = FsListFilesInput
 
-    def _run(self, thread_id: str, subdirectory: str = "notes", config: RunnableConfig = None) -> str:
+    def _run(self, subdirectory: str = "notes", config: RunnableConfig = None) -> str:
         fs = self._resolve_filesystem(config)
         return fs.list_files(subdirectory)
 
@@ -538,12 +531,12 @@ class FsSearchFilesTool(FilesystemContextMixin, AsyncToolMixin, BaseTool):
         "适用场景：需要在文件系统中查找包含特定内容的文件、定位相关笔记或报告。"
         "不适用：列出所有文件（应使用 fs_list_files）、读取文件内容（应使用 fs_read_file）。"
         "参数：keyword-要搜索的关键词（必填，不区分大小写），"
-        "subdirectory-要搜索的子目录（默认'notes'），thread_id-线程ID（必填，系统会话上下文自动决定存储目录，传当前会话标识即可）。"
+        "subdirectory-要搜索的子目录（默认'notes'）。"
         "边界：递归搜索子目录，仅匹配文本文件内容。"
     )
     args_schema: type[BaseModel] = FsSearchFilesInput
 
-    def _run(self, keyword: str, thread_id: str, subdirectory: str = "notes", config: RunnableConfig = None) -> str:
+    def _run(self, keyword: str, subdirectory: str = "notes", config: RunnableConfig = None) -> str:
         fs = self._resolve_filesystem(config)
         return fs.search_files(keyword, subdirectory)
 

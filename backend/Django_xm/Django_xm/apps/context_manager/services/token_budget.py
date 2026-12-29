@@ -13,8 +13,9 @@ memory 10%、tools 8%、history 59%、state 5%、query 10%。
   record_usage("system_static", n) 记入；上下文工程链路内不可见该段。
 - system_dynamic：记忆注入段（知识图谱上下文 + 跨会话摘要，即原 "system"
   分区实际记录的 get_injection_context 产物），随轮次变化，不可缓存。
-- memory：build_prompt_context 流的 <memory> 块注入（文档记忆等），与
-  system_dynamic 为不同流程的不同 XML 块，均为动态注入。
+- memory：文档记忆上下文分区（原 build_prompt_context 的 <memory> 块；现文档
+  上下文由 ContextManager.get_document_context 产出，经易变注入通道并入尾部
+  注入文本；当前运行时记录点未覆盖该分区，仅保留配额定义）。
 - tools：工具使用说明 + MCP 工具清单（<tools> 块），保持独立配额——
   MCP server 增多时该段显著膨胀，超限告警独立于静态段。
 - history / state / query：会话历史 / 运行状态 / 用户查询，语义不变。
