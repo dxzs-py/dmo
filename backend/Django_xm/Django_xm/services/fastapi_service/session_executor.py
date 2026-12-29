@@ -1047,7 +1047,9 @@ class ResearchSessionExecutor(SessionExecutor):
         # 5. 挂起审批批次收尾（B4 设施复用：source=DEEP_RESEARCH 传参即可）
         try:
             await sync_to_async(abandon_session_pending_approvals)(
-                Approval.Source.DEEP_RESEARCH, thread_id
+                Approval.Source.DEEP_RESEARCH,
+                thread_id,
+                include_subagent_approvals=True,
             )
         except Exception:
             logger.warning(
@@ -1362,7 +1364,9 @@ class ChatSessionExecutor(SessionExecutor):
             # chat_executor_core finally 的 B4 收尾覆盖，此处不重复）
             try:
                 await sync_to_async(abandon_session_pending_approvals)(
-                    Approval.Source.CHAT, thread_id
+                    Approval.Source.CHAT,
+                    thread_id,
+                    include_subagent_approvals=True,
                 )
             except Exception:
                 logger.warning(
@@ -1442,7 +1446,9 @@ class ChatSessionExecutor(SessionExecutor):
                     )
                 try:
                     await sync_to_async(abandon_session_pending_approvals)(
-                        Approval.Source.CHAT, self.thread_id
+                        Approval.Source.CHAT,
+                        self.thread_id,
+                        include_subagent_approvals=True,
                     )
                 except Exception:
                     logger.warning(

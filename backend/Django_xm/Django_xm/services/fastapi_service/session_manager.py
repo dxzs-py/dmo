@@ -748,7 +748,9 @@ class SessionManager:
             for orphan_id in orphans:
                 try:
                     await sync_to_async(abandon_session_pending_approvals)(
-                        Approval.Source.CHAT, orphan_id
+                        Approval.Source.CHAT,
+                        orphan_id,
+                        include_subagent_approvals=True,
                     )
                 except Exception:
                     logger.warning(

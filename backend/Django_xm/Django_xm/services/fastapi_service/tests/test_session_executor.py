@@ -865,7 +865,7 @@ class TestRunChatResumeMode(unittest.TestCase):
             assert payload["data"]["stopped"] is True
             assert payload["data"]["incomplete"] is False
             # 遗留 PENDING 批次收尾（TIMEOUT 语义），防 _recover_chat_approvals 复活已停止会话
-            abandon.assert_called_once_with("chat", "t1")
+            abandon.assert_called_once_with("chat", "t1", include_subagent_approvals=True)
             run.assert_not_awaited()
 
         asyncio.run(_case())
@@ -1181,6 +1181,7 @@ class TestRecoverChatApprovals(unittest.TestCase):
 
             assert abandon.call_args.args[0] == Approval.Source.CHAT
             assert abandon.call_args.args[1] == "sess-ghost"
+            assert abandon.call_args.kwargs.get("include_subagent_approvals") is True
 
         asyncio.run(_case())
 

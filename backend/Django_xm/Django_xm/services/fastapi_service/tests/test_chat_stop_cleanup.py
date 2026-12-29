@@ -168,7 +168,7 @@ class TestChatStopCleanup(unittest.TestCase):
             self.assertFalse(ex._suspended)
             self.assertIsNone(ex._suspended_since)
             # 遗留 PENDING 审批批次收尾：source=chat（非挂起路径由 B4 覆盖，此处补挂起缺口）
-            abandon.assert_called_once_with("chat", "c1")
+            abandon.assert_called_once_with("chat", "c1", include_subagent_approvals=True)
             # 释放 checkpointer + 移除会话槽（协程 finally 因挂起被跳过，级联补齐）
             release.assert_awaited_once()
             ex.manager.remove_session.assert_called_once_with("c1")
@@ -207,7 +207,7 @@ class TestChatStopCleanup(unittest.TestCase):
             self.assertTrue(ex._run_task.done())
             self.assertFalse(ex._suspended)
             self.assertIsNone(ex._suspended_since)
-            abandon.assert_called_once_with("chat", "c1")
+            abandon.assert_called_once_with("chat", "c1", include_subagent_approvals=True)
             release.assert_awaited_once()
             ex.manager.remove_session.assert_called_once_with("c1")
             runtime.terminate.assert_any_await("sub-run")
@@ -249,7 +249,7 @@ class TestChatStopCleanup(unittest.TestCase):
                 await _wait_background(ex)
 
             runtime.terminate.assert_awaited()
-            abandon.assert_called_once_with("chat", "c1")
+            abandon.assert_called_once_with("chat", "c1", include_subagent_approvals=True)
             cleanup.assert_awaited_once()
 
         asyncio.run(_case())

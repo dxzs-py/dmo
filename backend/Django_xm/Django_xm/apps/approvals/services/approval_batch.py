@@ -141,6 +141,7 @@ def _create_batch_approval_rows(
     source: str,
     source_id: str,
     prepared_items: list[tuple[str, dict[str, Any]]],
+    user_id: int | None = None,
 ) -> list[Approval]:
     """单事务批量落库审批行（同步实现，经 sync_to_async 包装调用，REL-04）。
 
@@ -178,6 +179,7 @@ def _create_batch_approval_rows(
                     normalized,
                     now_ts=now_ts,
                     expires_at=expires_at,
+                    user_id=user_id,
                 )
             )
     return created
@@ -277,7 +279,7 @@ async def create_approvals_for_interrupts(
     # 向上抛错，走调用方既有终止/错误路径
     try:
         created_approvals = await sync_to_async(_create_batch_approval_rows)(
-            source, source_id, prepared_items
+            source, source_id, prepared_items, user_id
         )
     except Exception:
         logger.exception(
@@ -355,14 +357,24 @@ def self_heal_expired_approvals(source: str, source_id: str, graph_interrupt_id:
     return len(expired_ids)
 
 
-def abandon_session_pending_approvals(source: str, source_id: str) -> int:
-    """会话终态收尾：该会话全部遗留 PENDING 审批终态化为 TIMEOUT（不触发恢复信令）。
+def abandon_session_pending_approvals(
+    source: str,
+    source_id: str,
+    *,
+    include_subagent_approvals: bool = False,
+) -> int:
+    """会话终态收尾：该会话遗留 PENDING 审批终态化为 TIMEOUT（不触发恢复信令）。
 
     B4 配套（P2-11）：会话执行已终态（成功/停止/失败）后，遗留 PENDING 审批
     无法再被本运行消费 → 终态化，防止审批恢复扫描
     （SessionManager._recover_chat_approvals）反复重建已死会话。语义为
     TIMEOUT（用户未决策），非用户主动拒绝；dispatch_resume=False 与
     self_heal_expired_approvals 同构（无执行器可唤醒）。
+
+    子代理审批隔离：子代理审批（``extra.subagent_thread_id`` 非空）只与子代理
+    自身状态相关，与父会话终态解耦。父会话正常收尾时子代理可能仍在独立运行，
+    其待审批必须保留（由子代理审批信令恢复），因此默认排除；仅在停止/取消/
+    孤儿清理等会级联终止子代理的路径显式传 ``include_subagent_approvals=True``。
 
     与批次级自愈的区别：不限定 graph_interrupt_id，收编该会话所有批次
     （含历史遗留的陈旧批次——恢复轮 newest-first 只消费 checkpoint 对应的
@@ -371,19 +383,25 @@ def abandon_session_pending_approvals(source: str, source_id: str) -> int:
     Args:
         source: 审批来源（``Approval.Source.CHAT`` / ``Approval.Source.DEEP_RESEARCH``）。
         source_id: 会话/任务 ID（chat=session_id, deep_research=thread_id）。
+        include_subagent_approvals: 是否同时终态化子代理审批（默认 False）。
 
     Returns:
         int: 终态化数量
     """
+    from django.db.models import Q
+
     from Django_xm.apps.approvals.services.approval_service import timeout_approval
 
-    stale_ids = list(
-        Approval.objects.filter(
-            source=source,
-            source_id=source_id,
-            state=Approval.State.PENDING,
-        ).values_list("interrupt_id", flat=True)
+    queryset = Approval.objects.filter(
+        source=source,
+        source_id=source_id,
+        state=Approval.State.PENDING,
     )
+    if not include_subagent_approvals:
+        queryset = queryset.filter(
+            Q(extra__subagent_thread_id__isnull=True) | Q(extra__subagent_thread_id="")
+        )
+    stale_ids = list(queryset.values_list("interrupt_id", flat=True))
     for interrupt_id in stale_ids:
         timeout_approval(interrupt_id, dispatch_resume=False)
     if stale_ids:

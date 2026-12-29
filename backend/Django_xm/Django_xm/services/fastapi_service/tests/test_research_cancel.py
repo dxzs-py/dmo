@@ -143,7 +143,7 @@ class TestResearchCancelFinalization(unittest.TestCase):
             # 聊天模块实时同步（此前取消路径零 chat 广播 → 聊天侧"毫无反应"）
             chat_final.assert_called_once_with("t1")
             # 审批批次收尾：source=deep_research
-            abandon.assert_called_once_with("deep_research", "t1")
+            abandon.assert_called_once_with("deep_research", "t1", include_subagent_approvals=True)
             # 子代理终止（父 awaiter 先注销）
             lifecycle.unregister_parent_awaiter.assert_called_once_with("t1")
             runtime.list_instances.assert_awaited_once_with("t1")

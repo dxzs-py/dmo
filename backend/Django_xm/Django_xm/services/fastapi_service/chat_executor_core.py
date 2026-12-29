@@ -216,7 +216,9 @@ async def run_chat_session(executor, params: dict) -> None:
                 )
 
                 await sync_to_async(abandon_session_pending_approvals)(
-                    Approval.Source.CHAT, session_id
+                    Approval.Source.CHAT,
+                    session_id,
+                    include_subagent_approvals=stopped,
                 )
             except Exception:
                 logger.warning(

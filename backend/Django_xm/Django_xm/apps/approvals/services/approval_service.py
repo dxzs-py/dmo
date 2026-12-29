@@ -1312,6 +1312,7 @@ def create_approval_record(
     *,
     now_ts: Any,
     expires_at: Any,
+    user_id: int | None = None,
 ) -> Approval:
     """审批行落库单实现（纯 DB 同步操作，无 Redis/网络副作用）。
 
@@ -1326,6 +1327,7 @@ def create_approval_record(
             "source": source,
             "source_id": source_id,
             "chat_session_id": approval_data.get("session_id"),
+            "user_id": user_id,
             "tool_name": approval_data.get("tool_name", ""),
             "title": approval_data.get("title", ""),
             "description": approval_data.get("description", ""),
@@ -1369,6 +1371,8 @@ async def request_approval_async(
     source_id: str,
     interrupt_id: str,
     approval_data: dict[str, Any],
+    *,
+    user_id: int | None = None,
 ) -> Approval:
     """异步发起审批（单条入口）：标准化 + 落库 + PENDING 待办/广播。
 
@@ -1383,6 +1387,7 @@ async def request_approval_async(
         approval_data,
         now_ts=now_ts,
         expires_at=expires_at,
+        user_id=user_id,
     )
     await broadcast_approval_pending(approval)
     return approval

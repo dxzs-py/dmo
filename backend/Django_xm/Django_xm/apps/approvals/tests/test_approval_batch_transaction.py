@@ -33,7 +33,10 @@ from django.test import TransactionTestCase
 
 from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.services import approval_service
-from Django_xm.apps.approvals.services.approval_batch import create_approvals_for_interrupts
+from Django_xm.apps.approvals.services.approval_batch import (
+    abandon_session_pending_approvals,
+    create_approvals_for_interrupts,
+)
 
 _AS_MODULE = "Django_xm.apps.approvals.services.approval_service"
 
@@ -206,3 +209,89 @@ class CreateApprovalsTransactionTests(TransactionTestCase):
         # 仅新行广播
         self.assertEqual(self.broadcast_mock.await_count, 1)
         self.assertEqual(self.broadcast_mock.await_args[0][0].interrupt_id, "int-2")
+
+    def test_batch_persists_owner_user_id(self):
+        """批量创建落库 Approval.user（审批归属外键，供 resume 越权校验）。"""
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_user(username="approval-owner-batch", password="pw123456")
+
+        async def _case():
+            try:
+                await create_approvals_for_interrupts(
+                    [_interrupt(1)],
+                    source=_SOURCE,
+                    source_id=_SOURCE_ID,
+                    user_id=user.id,
+                )
+            finally:
+                await _close_executor_thread_connections()
+
+        asyncio.run(_case())
+        row = Approval.objects.get(interrupt_id="int-1")
+        self.assertEqual(row.user_id, user.id)
+
+    def test_request_approval_async_persists_owner_user_id(self):
+        """单条创建（chat loop 链路）落库 Approval.user。"""
+        from django.contrib.auth import get_user_model
+
+        from Django_xm.apps.approvals.services.approval_service import request_approval_async
+
+        user = get_user_model().objects.create_user(username="approval-owner-single", password="pw123456")
+        approval_data = {
+            "session_id": "sess-owner-single",
+            "tool_name": "shell_exec",
+            "tool_call_id": "int-single",
+            "graph_interrupt_id": "batch-single",
+            "langgraph_resume_id": "lr-single",
+            "parameters": {"command": "ollama list"},
+        }
+
+        async def _case():
+            try:
+                await request_approval_async(
+                    "chat",
+                    "sess-owner-single",
+                    "int-single",
+                    approval_data,
+                    user_id=user.id,
+                )
+            finally:
+                await _close_executor_thread_connections()
+
+        asyncio.run(_case())
+        row = Approval.objects.get(interrupt_id="int-single")
+        self.assertEqual(row.user_id, user.id)
+
+    def test_abandon_excludes_subagent_approvals_by_default(self):
+        """父会话正常收尾不终态化子代理审批；显式 include 才一并收编。"""
+        Approval.objects.create(
+            interrupt_id="int-main-pending",
+            source=Approval.Source.CHAT,
+            source_id="sess-abandon",
+            tool_name="shell_exec",
+            extra={"graph_interrupt_id": "g-main"},
+        )
+        Approval.objects.create(
+            interrupt_id="int-sub-pending",
+            source=Approval.Source.CHAT,
+            source_id="sess-abandon",
+            tool_name="shell_exec",
+            extra={"graph_interrupt_id": "g-sub", "subagent_thread_id": "subagent_x"},
+        )
+        with mock.patch(f"{_AS_MODULE}.timeout_approval") as timeout_mock:
+            count = abandon_session_pending_approvals(Approval.Source.CHAT, "sess-abandon")
+            self.assertEqual(count, 1)
+            timeout_mock.assert_called_once_with("int-main-pending", dispatch_resume=False)
+
+            timeout_mock.reset_mock()
+            count_all = abandon_session_pending_approvals(
+                Approval.Source.CHAT,
+                "sess-abandon",
+                include_subagent_approvals=True,
+            )
+            self.assertEqual(count_all, 2)
+            self.assertEqual(
+                {c.args[0] for c in timeout_mock.call_args_list},
+                {"int-main-pending", "int-sub-pending"},
+            )
