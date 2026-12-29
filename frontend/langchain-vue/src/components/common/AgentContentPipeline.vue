@@ -14,11 +14,12 @@
  * 事件：toggle-subagent(threadId) 展开/收起；approve/reject(toolCall) 审批
  * （SubAgentCard 冒泡 → 本组件 → 宿主，宿主统一处理审批链路）。
  */
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import AiReasoning from '../ai-elements/AiReasoning.vue'
 import InlineToolCallContent from './InlineToolCallContent.vue'
 import ToolCallCard from '../chat/ToolCallCard.vue'
-import SubAgentCard from '../chat/SubAgentCard.vue'
+// 异步解析打断 SubAgentCard → SubAgentDetailPanel → AgentContentPipeline → SubAgentCard 的静态组件环
+const SubAgentCard = defineAsyncComponent(() => import('../chat/SubAgentCard.vue'))
 import { deriveDisplayStatus } from '../../utils/toolCallStateMachine'
 import { mapSubagentsBySpawnToolCall } from '../../utils/subagentAggregation'
 

@@ -4,6 +4,7 @@ import { setActivePinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import settings from './config/settings'
+import { setAppRouter } from './utils/routerRef'
 import pinia from './stores'
 import { useThemeStore } from './stores/theme'
 import { useUserStore } from './stores/user'
@@ -27,6 +28,7 @@ const app = createApp(App)
 
 app.use(pinia)
 app.use(router)
+setAppRouter(router)
 
 app.config.globalProperties.$settings = settings
 

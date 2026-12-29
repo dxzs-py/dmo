@@ -1,8 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import router from '@/router'
+import { getAppRouter } from '@/utils/routerRef'
 import { ElMessage } from 'element-plus'
-import { userAPI } from '@/api/user'
 import { logger } from '../utils/logger'
 import { extractErrorMessage } from '../utils/apiErrorHandler'
 
@@ -13,6 +12,11 @@ const USER_INFO_KEY = 'user_info'
 // 模块级 in-flight 单例：并发调用（axios 拦截器 / SSE / WebSocket 预检）共享，
 // 避免用同一 refresh token 并发刷新被后端轮换机制（ROTATE_REFRESH_TOKENS）失效。
 let refreshPromise = null
+
+async function loadUserAPI() {
+  // 延迟解析 api/user，打断 stores/user → api/user → api/axios → stores/user 的静态导入环
+  return (await import('@/api/user')).userAPI
+}
 
 export const useUserStore = defineStore('user', () => {
   const token = ref(localStorage.getItem(TOKEN_KEY) || '')
@@ -47,6 +51,7 @@ export const useUserStore = defineStore('user', () => {
 
   async function login(credentials) {
     try {
+      const userAPI = await loadUserAPI()
       const response = await userAPI.login(credentials)
       const data = response.data
       if (data.code === 200) {
@@ -73,6 +78,7 @@ export const useUserStore = defineStore('user', () => {
 
   async function register(userData) {
     try {
+      const userAPI = await loadUserAPI()
       const response = await userAPI.register(userData)
       const data = response.data
       if (response.status === 201 || data.code === 200) {
@@ -93,6 +99,7 @@ export const useUserStore = defineStore('user', () => {
 
     refreshPromise = (async () => {
       try {
+        const userAPI = await loadUserAPI()
         const response = await userAPI.refreshToken(refreshToken.value)
         const data = response.data
         const access = data.data?.access || data.access
@@ -118,6 +125,7 @@ export const useUserStore = defineStore('user', () => {
   async function getUserInfo() {
     if (!token.value) return null
     try {
+      const userAPI = await loadUserAPI()
       const response = await userAPI.getUserInfo()
       const data = response.data
       if (data.code === 200) {
@@ -134,6 +142,7 @@ export const useUserStore = defineStore('user', () => {
   async function logout() {
     try {
       if (refreshToken.value) {
+        const userAPI = await loadUserAPI()
         await userAPI.logout(refreshToken.value)
         logger.log('[Security] Secure logout completed, server-side data cleared')
       }
@@ -163,6 +172,8 @@ export const useUserStore = defineStore('user', () => {
       duration: 3000,
       showClose: true,
     })
+    const router = getAppRouter()
+    if (!router) return
     const currentPath = router.currentRoute.value.fullPath
     const redirectPath = currentPath && currentPath !== '/login' ? currentPath : '/'
     router.push({
