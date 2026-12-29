@@ -1,12 +1,12 @@
 """子代理业务等待（wait_for_subagent）超时清扫 Celery 任务。
 
-背景：父图（嵌套子代理）经 wait_for_subagent 挂起在 ``_subagent_wait``（非审批
-interrupt）后，正常由全部孙代理终态回调唤醒。当孙代理挂死、或服务重启丢失进程内
-awaiter 时，父实例将永久 RUNNING——这是 SessionExecutor 挂起 watchdog（仅覆盖
-主图会话槽）覆盖不到的盲区。本任务周期扫描 SubAgentInstance 中挂起超过 deadline
-的等待，经 SubAgentRuntime.resume 以超时 payload 唤醒父图；wait_for_subagent
-识别 ``_subagent_wait_timeout`` 标记后走失败路径，逐 id 报告 DB 真实子代理状态
-（不再伪造失败结果），父 Agent 据此自行决策后续动作。
+背景：父图（嵌套子代理）经 wait_for_subagent / wait_for_background_task 挂起在
+``_background_wait``（非审批 interrupt）后，正常由全部任务终态回调唤醒。当任务
+挂死、或服务重启丢失进程内 awaiter 时，父实例将永久 RUNNING——这是 SessionExecutor
+挂起 watchdog（仅覆盖主图会话槽）覆盖不到的盲区。本任务周期扫描 SubAgentInstance
+中挂起超过 deadline 的等待，经 SubAgentRuntime.resume 以超时 payload 唤醒父图；
+等待工具识别 ``_background_wait_timeout`` 标记后走失败路径，逐 id 报告 DB 真实
+任务状态（不再伪造失败结果），父 Agent 据此自行决策后续动作。
 
 覆盖范围边界（与 settings.AGENT_SUBAGENT_WAIT_TIMEOUT 注释一致）：
 - 本任务仅覆盖"父=子代理"的挂起（SubAgentInstance 持久化 pending_interrupt_info，
@@ -16,8 +16,8 @@ awaiter 时，父实例将永久 RUNNING——这是 SessionExecutor 挂起 watc
   不触碰主图。
 
 超时唤醒边界语义（不终止子代理执行）：父图收到超时结果后继续推进业务，仍在
-运行的孙代理不受影响——其执行线程独立存活，完成后正常落库（终态回调
-on_subagent_finished 找不到父 awaiter 仅记日志"无父 Graph 等待"，状态记录无损失）。
+运行的任务不受影响——其执行线程独立存活，完成后正常落库（终态回调找不到父
+awaiter 时写入持久化通知，由空闲根会话自动续跑 turn 消费，状态记录无损失）。
 """
 
 import asyncio
@@ -26,11 +26,9 @@ import logging
 from celery import shared_task
 from django.utils import timezone
 
-from Django_xm.apps.agent_hub.subagent_tools.wait import (
-    DEFAULT_WAIT_TIMEOUT_SECONDS,
-    SUBAGENT_WAIT_TIMEOUT_FLAG,
-)
+from Django_xm.apps.agent_hub.subagent_tools.wait import DEFAULT_WAIT_TIMEOUT_SECONDS
 from Django_xm.apps.ai_engine.models import SubAgentInstance, SubAgentStatus
+from Django_xm.apps.background_tasks.services.waits import BACKGROUND_WAIT_TIMEOUT_FLAG
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +42,7 @@ def _is_wait_expired(
     now_ts: float,
     timeout_seconds: int,
 ) -> bool:
-    """判定一条 ``_subagent_wait`` 挂起是否已超过 deadline。
+    """判定一条 ``_background_wait`` 挂起是否已超过 deadline。
 
     - payload 携带 deadline（wait_for_subagent 新语义，epoch 秒）→ 直接比较；
     - 历史挂起无 deadline → 以挂起写入时间兜底：挂起期间 pending_interrupt_info
@@ -70,7 +68,7 @@ def _build_timeout_resume_payload(pending: dict, updated_at, now_ts: float, time
     else:
         started_ts = updated_at.timestamp()
     return {
-        SUBAGENT_WAIT_TIMEOUT_FLAG: True,
+        BACKGROUND_WAIT_TIMEOUT_FLAG: True,
         "deadline": deadline,
         "waited_seconds": max(int(now_ts - started_ts), 0),
     }
@@ -87,7 +85,7 @@ def _build_timeout_resume_payload(pending: dict, updated_at, now_ts: float, time
     retry_backoff_max=60,
 )
 def cleanup_expired_subagent_waits(self):
-    """扫描父图仍挂起在 ``_subagent_wait`` 且超过 deadline 的等待并 resume 父图。
+    """扫描父图仍挂起在 ``_background_wait`` 且超过 deadline 的等待并 resume 父图。
 
     每 60 秒由 Celery beat 调度执行（参照 approvals.cleanup_expired_approvals
     模式：iterator 逐条 + 单条故障隔离 + 网络异常自动重试）。
@@ -111,7 +109,7 @@ def cleanup_expired_subagent_waits(self):
 
     candidates = SubAgentInstance.objects.filter(
         status=SubAgentStatus.RUNNING,
-        pending_interrupt_info__has_key="_subagent_wait",
+        pending_interrupt_info__has_key="_background_wait",
     )
     expired: list[SubAgentInstance] = []
     for instance in candidates.iterator():

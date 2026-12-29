@@ -29,6 +29,11 @@ class BaseAgentBuilder:
         # 模型已由 AgentFactory 统一解析并写入 config.model
         model = config.model
         tools = await resolve_tools(config)
+        from Django_xm.apps.agent_hub.subagent_tools.background import ensure_background_task_tools
+        from Django_xm.apps.background_tasks.tool_wrapper import wrap_background_capable_tools
+
+        tools = ensure_background_task_tools(tools)
+        tools = wrap_background_capable_tools(tools)
         middleware_stack = build_middleware(config)
 
         # Skill paths 条件激活（B4，仅 chat/主 agent；子代理无需重复匹配）
@@ -58,6 +63,13 @@ class BaseAgentBuilder:
         from Django_xm.apps.agent_hub.builders.middleware_utils import ensure_approval_middleware
 
         ensure_approval_middleware(middleware_stack)
+
+        # 后台任务完成通知注入（主代理/子代理通用）：每次模型调用前领取当前线程
+        # 待投递通知并注入 state，运行中的 agent 可在下一步感知子代理/后台命令结果。
+        from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
+
+        if not any(isinstance(m, BackgroundNotificationMiddleware) for m in middleware_stack):
+            middleware_stack.append(BackgroundNotificationMiddleware())
 
         # 子 agent 官方支持中间件（与 deep_builder 子 agent 栈统一，
         # 主/子判定 spec D1：configurable.subagent_thread_id 非空 ⇔ 子代理）：

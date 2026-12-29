@@ -87,6 +87,7 @@ INSTALLED_APPS = [
     "Django_xm.apps.context_manager.apps.ContextManagerConfig",
     "Django_xm.apps.tools.apps.ToolsConfig",
     "Django_xm.apps.approvals.apps.ApprovalsConfig",
+    "Django_xm.apps.background_tasks.apps.BackgroundTasksConfig",
     "Django_xm.apps.chat.apps.ChatConfig",
     "Django_xm.apps.knowledge.apps.KnowledgeConfig",
     "Django_xm.apps.learning.apps.LearningConfig",
@@ -587,7 +588,7 @@ AGENT_SUBAGENT_CONCURRENCY = 8
 AGENT_SUBAGENT_ACQUIRE_TIMEOUT = 30.0
 
 # wait_for_subagent 显式超时（秒）。默认 7200 对齐 SessionExecutor 挂起
-# watchdog（B6 超时矩阵）：父图挂起在 _subagent_wait 时 interrupt payload 与
+# watchdog（B6 超时矩阵）：父图挂起在 _background_wait 时 interrupt payload 与
 # SubAgentInstance.pending_interrupt_info 携带 deadline（epoch 秒），超时由
 # Celery beat 清扫任务（subagent_wait_tasks.cleanup_expired_subagent_waits）
 # 经 SubAgentRuntime.resume 唤醒父图走失败路径。覆盖范围边界：beat 仅清扫

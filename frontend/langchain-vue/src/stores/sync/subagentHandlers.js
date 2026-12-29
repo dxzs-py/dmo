@@ -139,9 +139,48 @@ export const createSubagentHandlers = (ctx) => {
     }
   }
 
+  /**
+   * 处理后台命令任务状态事件（background_task_updated，session 频道）
+   *
+   * 事件 data 为任务快照（taskId/status/outputPreview/exitCode/...），
+   * 写入目标消息 message.backgroundTasks[taskId]，刷新后由后端持久化字段恢复。
+   */
+  const handleBackgroundTaskUpdated = (sessionId, payload) => {
+    const data = payload.data || payload
+    const taskId = data.taskId || data.task_id
+    if (!taskId) return
+    const session = getSession(sessionStore, sessionId)
+    if (!session?.messages) return
+    const targetMsg = resolveStreamTargetMessage(
+      session,
+      data.assistantMessageId || payload.messageId
+    )
+    if (!targetMsg) return
+    const nextTasks = { ...(targetMsg.backgroundTasks || {}) }
+    nextTasks[taskId] = {
+      ...(nextTasks[taskId] || {}),
+      taskId,
+      kind: data.kind || 'command',
+      toolName: data.toolName || 'shell_exec',
+      title: data.title || '',
+      status: data.status || 'running',
+      exitCode: data.exitCode ?? null,
+      outputPath: data.outputPath || '',
+      outputPreview: data.outputPreview || '',
+      error: data.error || '',
+      assistantMessageId: data.assistantMessageId || '',
+      toolCallId: data.toolCallId || '',
+    }
+    targetMsg.backgroundTasks = nextTasks
+    logger.info(
+      `[Sync] 后台任务更新: session=${sessionId}, task=${taskId}, status=${nextTasks[taskId].status}`
+    )
+  }
+
   return {
     applySubagentContent,
     handleSubagentStatusChange,
+    handleBackgroundTaskUpdated,
     handleResearchStatusChange,
   }
 }

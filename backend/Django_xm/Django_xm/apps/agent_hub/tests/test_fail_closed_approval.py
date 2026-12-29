@@ -248,7 +248,9 @@ class TestOrchestrationExemptListGuard(SimpleTestCase):
     """守护：wait_for_subagent 之外的编排豁免清单保持封闭（防滥用为逃生门）。"""
 
     def test_orchestration_exempt_list_is_closed(self):
-        self.assertEqual(SYSTEM_ORCHESTRATION_TOOLS, frozenset({"wait_for_subagent"}))
+        self.assertEqual(
+            SYSTEM_ORCHESTRATION_TOOLS, frozenset({"wait_for_subagent", "wait_for_background_task"})
+        )
 
 
 if __name__ == "__main__":

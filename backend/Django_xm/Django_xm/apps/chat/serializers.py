@@ -239,6 +239,7 @@ class ChatMessageSerializer(serializers.ModelSerializer):
     tool_calls = serializers.JSONField(read_only=True)
     # 子代理图层正文/思考（Agent 图层嵌套规范 Task 1.5，刷新后恢复子代理图层依据）
     subagent_contents = serializers.JSONField(read_only=True)
+    background_tasks = serializers.JSONField(read_only=True)
     current_version = serializers.IntegerField(required=False)
     is_finalized = serializers.BooleanField(required=False)
     created_at = serializers.DateTimeField(read_only=True)
@@ -259,6 +260,7 @@ class ChatMessageSerializer(serializers.ModelSerializer):
             "approval",
             "reasoning",
             "subagent_contents",
+            "background_tasks",
             "suggestions",
             "versions",
             "current_version",

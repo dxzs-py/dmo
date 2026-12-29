@@ -3,14 +3,15 @@
 事件驱动父唤醒（spec D4）的触发点：
 - 父 Agent 调用 ``spawn_sub_agent`` 派发一个或多个子代理后拿到 ``subagent_thread_id``；
 - 当需要子代理结果推进业务（如撰写报告）时调用本工具，传入全部待等待的 thread_id；
-- 本工具触发业务等待 interrupt（``_subagent_wait``，payload 携带 deadline 时间戳），
+  不需要立即等待时本轮可结束，子代理完成后由统一通知链路自动通知/唤醒；
+- 本工具触发统一业务等待 interrupt（``_background_wait``，payload 携带 deadline 时间戳），
   父 Graph 持久化 checkpoint 并退出协程（非审批、不产出审批 UI）；
-- 正常路径：全部子代理终态后由调度器以 ``Command(resume={subagent_thread_ids: [...]})``
+- 正常路径：全部子代理终态后由调度器以 ``Command(resume={interrupt_id: {"task_results": [...]}})``
   唤醒父 Graph，本工具返回全部子代理最终结果（经汇总预算压缩）；
 - 超时路径：挂起超过 deadline（settings.AGENT_SUBAGENT_WAIT_TIMEOUT）后由
   Celery beat 清扫任务（``subagent_wait_tasks.cleanup_expired_subagent_waits``）
-  以超时 resume payload（``_subagent_wait_timeout`` 标记）唤醒，本工具识别标记后
-  走失败路径——逐 id 查询 SubAgentInstance 报告真实状态，不伪造结果。
+  以超时 resume payload（``_background_wait_timeout`` 标记）唤醒，本工具识别标记后
+  走失败路径——逐 id 查询任务真实状态，不伪造结果。
 
 超时唤醒边界语义：超时唤醒不终止子代理执行——父图收到超时结果后继续推进业务，
 仍在运行的子代理完成后正常落库（其终态回调找不到父 awaiter 仅记日志，
@@ -31,7 +32,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 
 from django.conf import settings
 from langchain_core.tools import BaseTool
@@ -44,10 +44,6 @@ logger = logging.getLogger(__name__)
 
 # 业务等待工具名称（与 spawn_sub_agent 分离，父 Agent 用其等待子代理结果）。
 WAIT_FOR_SUBAGENT_TOOL_NAME = "wait_for_subagent"
-
-# 超时 resume payload 标记（subagent_wait_tasks 清扫任务注入的协议路由标识符，
-# 非 resume 结果数据；wait_for_subagent 据此走失败路径）。
-SUBAGENT_WAIT_TIMEOUT_FLAG = "_subagent_wait_timeout"
 
 # 兜底默认值（与 settings/base.py 显式装配同值，双层兜底，同 concurrency.py 模式）。
 # DEFAULT_WAIT_TIMEOUT_SECONDS 对齐 SessionExecutor 挂起 watchdog 7200s；
@@ -106,7 +102,7 @@ def _summarize_result_text(text: str, max_chars: int) -> str:
 
 def _render_result_item(item: dict) -> str:
     """渲染单条子代理结果行（status 标记 + 正文）。"""
-    sid = item["subagent_thread_id"]
+    sid = item["task_id"]
     status = item["status"]
     body = item["body"]
     if status == "completed":
@@ -132,7 +128,7 @@ def _normalize_result_items(subagent_results: list[dict], result_max_chars: int)
             body = result or "（无结果）"
         items.append(
             {
-                "subagent_thread_id": str(raw.get("subagent_thread_id", "") or ""),
+                "task_id": str(raw.get("task_id", "") or ""),
                 "status": status,
                 "body": body,
                 "is_failed": status == "failed",
@@ -179,8 +175,8 @@ def format_subagent_results_text(
     """将批量子代理结果渲染为父 Agent 可读文本（单条压缩 + 总量预算收敛）。
 
     Args:
-        subagent_results: resume 值/DB 查询得到的批量子代理状态
-            （[{"subagent_thread_id", "status", "result"}, ...]）。
+        subagent_results: resume 值/DB 查询得到的批量任务状态
+            （[{"task_id", "status", "result"}, ...]）。
         result_max_chars: 单条 completed 结果上限（None 读 settings）。
         total_budget_chars: 汇总总预算（None 读 settings）。
 
@@ -215,7 +211,8 @@ class WaitForSubAgentTool(BaseTool):
     description: str = (
         "等待指定的一个或多个子代理全部完成并返回最终结果。调用后当前代理会挂起（保存进度），"
         "待所有子代理执行完毕（成功或失败）后自动恢复并拿到全部结果。"
-        "使用时机：已通过 spawn_sub_agent 派发子代理、且后续步骤需要其产出时调用。"
+        "使用时机：需要子代理结果才能继续下一步时调用（可选）；不需要等待时本轮可结束，"
+        "子代理完成后系统会自动通知你。"
         "参数：subagent_thread_ids-由 spawn_sub_agent 返回的子代理 thread_id 列表（必填，至少 1 个）。"
     )
     args_schema: type[BaseModel] = WaitForSubAgentInput
@@ -224,106 +221,26 @@ class WaitForSubAgentTool(BaseTool):
         return "wait_for_subagent 需要异步执行，请通过 ainvoke 调用"
 
     async def _arun(self, subagent_thread_ids: list[str]) -> str:
-        """触发业务等待挂起（interrupt），并在全部子代理终态后返回结果。"""
-        from langgraph.types import interrupt
-
-        from Django_xm.apps.ai_engine.models import SubAgentStatus
-        from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
+        """触发统一业务等待（interrupt），并在全部子代理终态后返回结果。"""
+        from Django_xm.apps.background_tasks.services.waits import await_background_tasks
 
         if not subagent_thread_ids:
             return json.dumps({"error": "wait_for_subagent 缺少 subagent_thread_ids"}, ensure_ascii=False)
 
-        # 竞态兜底：全部子代理可能已终态（父 spawn 后未立即 wait），直接返回结果，
-        # 避免挂起后无人唤醒（终态回调已错过）。resume 时本函数重跑，此处会以
-        # 最新 DB 状态短路返回（此时 interrupt() 直接返回 resume 值不再挂起，
-        # 但提前返回等价真实结果，语义无损）。
-        runtime = get_subagent_runtime()
-        results: list[dict] = []
-        all_terminal = True
-        for sid in subagent_thread_ids:
-            instance = await runtime.get_instance(sid)
-            if instance is None:
-                results.append({"subagent_thread_id": sid, "status": "failed", "result": "子代理不存在"})
-                continue
-            if instance.status not in (SubAgentStatus.COMPLETED, SubAgentStatus.FAILED):
-                all_terminal = False
-            results.append(
-                {
-                    "subagent_thread_id": sid,
-                    "status": str(instance.status),
-                    "result": instance.result_preview or "",
-                }
-            )
-        if all_terminal:
-            return format_subagent_results_text(results)
-
-        # 业务等待挂起：非审批 interrupt，仅暂停流程；由调度器在全部子代理终态时
-        # 唤醒（正常路径），或超时清扫任务在 deadline 后唤醒（失败路径）。
-        # 返回值（Command(resume) 注入）契约：
-        #   {"subagent_results": [{"subagent_thread_id", "status", "result"}, ...]}
-        # payload 携带 deadline（epoch 秒）：子代理父图挂起时经
-        # langgraph_adapter 写入 SubAgentInstance.pending_interrupt_info，
-        # 供超时清扫任务定位过期等待；主图父由进程内 watchdog 兜底。
-        resume_value = interrupt(
-            {
-                "_subagent_wait": True,
-                "subagent_thread_ids": subagent_thread_ids,
-                "deadline": time.time() + get_wait_timeout_seconds(),
-            }
-        )
-
-        if isinstance(resume_value, dict) and resume_value.get(SUBAGENT_WAIT_TIMEOUT_FLAG):
-            # 超时清扫 resume：走失败路径，逐 id 报告 DB 真实状态。
-            # 子代理可能仍在跑（超时唤醒不终止子代理），状态如实返回。
-            return await self._report_realtime_states(runtime, subagent_thread_ids, resume_value, timeout=True)
-
-        if not isinstance(resume_value, dict):
-            # 非法 resume 值：不伪造失败结果，逐 id 查询真实状态（查无记录报 unknown）。
-            logger.warning(
-                f"wait_for_subagent 收到非法 resume 值: {subagent_thread_ids}, value={resume_value!r}"
-            )
-            return await self._report_realtime_states(runtime, subagent_thread_ids, resume_value, timeout=False)
-
-        return format_subagent_results_text(resume_value.get("subagent_results") or [])
-
-    @staticmethod
-    async def _report_realtime_states(
-        runtime: object,
-        subagent_thread_ids: list[str],
-        resume_value: object,
-        *,
-        timeout: bool,
-    ) -> str:
-        """失败路径（超时/非法 resume）：逐 id 查询 SubAgentInstance 报告真实状态。
-
-        DB 是子代理状态唯一权威：查无记录报 unknown 并附原始 resume 值供排查，
-        running 状态如实返回（父 Agent 据此自行决策后续动作）。
-        """
-        items: list[dict] = []
-        for sid in subagent_thread_ids:
-            instance = await runtime.get_instance(sid)
-            if instance is None:
-                items.append(
-                    {
-                        "subagent_thread_id": sid,
-                        "status": "unknown",
-                        "result": f"未找到子代理记录（原始 resume 值：{resume_value!r}）",
-                    }
-                )
-            else:
-                items.append(
-                    {
-                        "subagent_thread_id": sid,
-                        "status": str(instance.status),
-                        "result": instance.result_preview or "",
-                    }
-                )
-        if timeout:
+        outcome = await await_background_tasks(subagent_thread_ids, get_wait_timeout_seconds())
+        results = outcome["results"]
+        if outcome["timed_out"]:
+            resume_value = outcome["resume_value"]
             deadline = resume_value.get("deadline") if isinstance(resume_value, dict) else None
             prefix = f"等待子代理超时（deadline={deadline}），以下为各子代理当前真实状态：\n\n"
-        else:
-            prefix = f"收到非法 resume 值（{resume_value!r}），以下为各子代理当前真实状态：\n\n"
-        return prefix + format_subagent_results_text(items)
+            return prefix + format_subagent_results_text(results)
+        if outcome["invalid_resume"]:
+            logger.warning(
+                f"wait_for_subagent 收到非法 resume 值: {subagent_thread_ids}, value={outcome['resume_value']!r}"
+            )
+            prefix = f"收到非法 resume 值（{outcome['resume_value']!r}），以下为各子代理当前真实状态：\n\n"
+            return prefix + format_subagent_results_text(results)
+        return format_subagent_results_text(results)
 
 
 wait_for_subagent = WaitForSubAgentTool()

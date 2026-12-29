@@ -258,11 +258,11 @@ class ChatService(ChatModeOrchestrationMixin, AgentStreamMixin, SubagentStreamMi
         # 业务等待挂起（wait_for_subagent，spec D4）：会话未结束，仅暂停等待
         # 子代理终态。不广播 context/end、不更新 tokens（由唤醒恢复后的最终
         # 结束统一处理），返回挂起信息供执行器注册父 awaiter。
-        wait_suspend = data.get("_subagent_wait_suspend")
+        wait_suspend = data.get("_background_wait_suspend")
         if wait_suspend:
             logger.info(
                 f"[ChatExec] 业务等待挂起返回: session={session_id}, "
-                f"subagents={wait_suspend.get('subagent_thread_ids')}, "
+                f"tasks={wait_suspend.get('task_ids')}, "
                 f"interrupt_id={wait_suspend.get('interrupt_id')}"
             )
             return dict(wait_suspend)

@@ -496,6 +496,17 @@ class ChatStreamView(BaseChatAPIView):
                 raise NotFound("会话不存在")
             _user = request.user if request.user.is_authenticated else None
 
+            # 持久化最近运行配置：后台任务完成通知自动续跑 turn 复用（模型/工具/沙箱等）
+            try:
+                from .services.automated_turn import extract_run_config
+
+                run_config = extract_run_config(data)
+                if run_config and session_obj.last_run_config != run_config:
+                    session_obj.last_run_config = run_config
+                    session_obj.save(update_fields=["last_run_config"])
+            except Exception as config_err:
+                logger.warning(f"[ChatStream] 持久化运行配置失败: {config_err}")
+
             if session_obj is not None and data.get("regenerate"):
                 # ── 重新生成分支：复用已有消息对，不新建 user/assistant ──
                 # 校验（_validate_regenerate）不在 try 内调用：NotFound / BaseAppError 直接

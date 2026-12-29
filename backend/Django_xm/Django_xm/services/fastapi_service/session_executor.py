@@ -124,9 +124,9 @@ class SessionExecutor:
         # watchdog 终态化已触发标志（防周期扫描重复触发）
         self._finalized_by_watchdog = False
         self._wait_interrupt_id = ""
-        # 业务等待挂起（批量 fan-out/fan-in）：一次等待多个子代理，全部终态后恢复
-        self._wait_subagent_thread_ids: list[str] = []
-        self._pending_subagent_results: dict[str, dict] = {}
+        # 业务等待挂起（批量 fan-out/fan-in）：一次等待多个后台任务，全部终态后恢复
+        self._wait_task_ids: list[str] = []
+        self._pending_task_results: dict[str, dict] = {}
         # chat 停止级联清理已调度标志（C2/P2-6）：防重复 stop() 重复调度级联任务
         # （research 侧由 cancel_task_if_active 条件终态化天然自护，chat 无任务表需显式防重）
         self._chat_stop_cleanup_scheduled = False
@@ -245,7 +245,7 @@ class SessionExecutor:
     async def _finalize_suspended_timeout(self) -> None:
         """挂起超时终态化（B6）公共骨架：日志 + 域终态化 + 统一清理。
 
-        与 _resume_after_subagent_wait 的竞态窗口（终态化瞬间子代理恰好全部
+        与 _resume_after_wait 的竞态窗口（终态化瞬间任务恰好全部
         终态）：恢复路径的清理（释放 checkpointer/移除槽位/注销 awaiter）均
         幂等，重复调用无害；_finalized_by_watchdog 防止 watchdog 重复触发。
         域终态化差异（research 任务失败态 / chat 失败广播）由子类
@@ -285,11 +285,14 @@ class SessionExecutor:
             await self._handle_run_exception(exc)
         finally:
             # 挂起态（业务等待子代理）：保留会话槽 + 不释放 checkpointer，
-            # 由调度器唤醒后新建协程续跑并在此真正结束时清理（见 _resume_after_subagent_wait）。
+            # 由调度器唤醒后新建协程续跑并在此真正结束时清理（见 _resume_after_wait）。
             # 其余路径（成功/失败/取消/崩溃）统一释放 checkpointer + 移除会话槽。
             if not self._suspended:
                 await self._release_checkpointer()
                 self.manager.remove_session(thread_id)
+                if self.session_type == "chat" and not self._stop_requested:
+                    # 本轮结束仍存在待投递通知（通知在本轮运行期间到达）：触发自动续跑 turn
+                    self.manager.schedule_notification_check(thread_id)
 
     async def _run_domain(self) -> None:
         """域执行入口钩子（research → _run_research / chat → _run_chat）。"""
@@ -302,8 +305,8 @@ class SessionExecutor:
     # ------------------------------------------------------------------
     # 子代理等待 fan-in（research/chat 共享）
     # ------------------------------------------------------------------
-    def _begin_suspended_wait(self, interrupt_id: str, subagent_thread_ids) -> None:
-        """业务等待挂起公共骨架（spec D4，research/chat 同构）：置挂起态 + 记录等待集。
+    def _begin_suspended_wait(self, interrupt_id: str, task_ids) -> None:
+        """业务等待挂起公共骨架（research/chat 同构）：置挂起态 + 记录等待集。
 
         固化规则：
         - 保留会话槽（不调用 manager.remove_session），保持 thread_id 幂等 + 信令可达；
@@ -313,39 +316,35 @@ class SessionExecutor:
         self._suspended = True
         self._suspended_since = time.monotonic()
         self._wait_interrupt_id = interrupt_id
-        self._wait_subagent_thread_ids = list(subagent_thread_ids or [])
-        # 新一轮等待开始：清空上一轮残留的子代理终态结果。
-        # 否则 _register_waiter 竞态兜底（len(_pending_subagent_results) >=
-        # len(_wait_subagent_thread_ids)）会被旧残留提前满足，误判"全部子代理
-        # 已终态"并立即恢复父 Graph——导致 wait_for_subagent 未真正等待子代理
-        # （如子代理审批中断未完成），任务提前 completed 而子代理仍在后台运行。
-        self._pending_subagent_results = {}
+        self._wait_task_ids = list(task_ids or [])
+        # 新一轮等待开始：清空上一轮残留结果，防止竞态兜底误判全部终态。
+        self._pending_task_results = {}
 
     async def _register_waiter(self) -> None:
-        """批量等待：竞态兜底（检查全部子代理）+ 注册父 awaiter。"""
-        from Django_xm.apps.ai_engine.models import SubAgentStatus
-        from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
+        """批量等待：竞态兜底（检查全部任务）+ 注册父 awaiter。"""
         from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
+        from Django_xm.apps.background_tasks.services.tasks import is_terminal_status, resolve_task
 
-        runtime = get_subagent_runtime()
-        # 竞态兜底：子代理可能已在「tool 检查 → interrupt 挂起」窗口内终态，
+        # 竞态兜底：任务可能已在「tool 检查 → interrupt 挂起」窗口内终态，
         # 此时终态回调已错过、awaiter 永不被触发。这里二次检查并累积已终态结果。
-        for sid in self._wait_subagent_thread_ids:
-            instance = await runtime.get_instance(sid)
-            if instance is not None and instance.status in (SubAgentStatus.COMPLETED, SubAgentStatus.FAILED):
-                self._pending_subagent_results[sid] = {
-                    "status": instance.status,
-                    "result": instance.result_preview or "",
+        for task_id in self._wait_task_ids:
+            snapshot = await resolve_task(task_id)
+            if snapshot is not None and is_terminal_status(snapshot["kind"], snapshot["status"]):
+                self._pending_task_results[task_id] = {
+                    "task_id": task_id,
+                    "kind": snapshot["kind"],
+                    "status": snapshot["status"],
+                    "result": snapshot.get("result") or "",
                 }
 
-        # 全部子代理已终态：立即恢复（不再注册 awaiter）
-        if len(self._pending_subagent_results) >= len(self._wait_subagent_thread_ids):
+        # 全部任务已终态：立即恢复（不再注册 awaiter）
+        if len(self._pending_task_results) >= len(self._wait_task_ids):
             logger.info(
-                f"[SessionExecutor] 全部子代理已终态，立即恢复: thread_id={self.thread_id}"
+                f"[SessionExecutor] 全部等待任务已终态，立即恢复: thread_id={self.thread_id}"
             )
             task = asyncio.create_task(
-                self._resume_after_subagent_wait(),
-                name=f"subagent-resume-{self.thread_id}",
+                self._resume_after_wait(),
+                name=f"background-resume-{self.thread_id}",
             )
             # 保存引用防止被 GC 回收；完成后自动从集合移除
             self._background_tasks.add(task)
@@ -353,7 +352,9 @@ class SessionExecutor:
             return
 
         get_lifecycle_manager().register_parent_awaiter(
-            self.thread_id, self._make_parent_awaiter()
+            self.thread_id,
+            self._make_parent_awaiter(),
+            waiting_for=set(self._wait_task_ids),
         )
 
     def _make_parent_awaiter(self):
@@ -373,38 +374,42 @@ class SessionExecutor:
             if exc is not None:
                 logger.error(f"[SessionExecutor] 父 Graph 恢复任务异常: {exc}", exc_info=exc)
 
-        async def _awaiter(subagent_thread_id: str, status: str) -> None:
+        async def _awaiter(task_id: str, status: str) -> None:
             fut = asyncio.run_coroutine_threadsafe(
-                self._on_subagent_finished(subagent_thread_id, status),
+                self._on_task_finished(task_id, status),
                 loop,
             )
             fut.add_done_callback(_log_future_error)
 
         return _awaiter
 
-    async def _on_subagent_finished(self, subagent_thread_id: str, status: str) -> None:
-        """单个子代理终态回调：累积结果，全部终态后恢复父 Graph（批量 fan-in）。"""
-        if subagent_thread_id not in self._wait_subagent_thread_ids:
+    async def _on_task_finished(self, task_id: str, status: str) -> None:
+        """单个后台任务终态回调：累积结果，全部终态后恢复父 Graph（批量 fan-in）。"""
+        if task_id not in self._wait_task_ids:
             logger.info(
-                f"[SessionExecutor] 忽略非等待子代理终态: thread_id={self.thread_id}, "
-                f"subagent={subagent_thread_id}, waiting={self._wait_subagent_thread_ids}"
+                f"[SessionExecutor] 忽略非等待任务终态: thread_id={self.thread_id}, "
+                f"task={task_id}, waiting={self._wait_task_ids}"
             )
             return
 
-        result_text = await self._read_subagent_result(subagent_thread_id)
-        self._pending_subagent_results[subagent_thread_id] = {
+        from Django_xm.apps.background_tasks.services.tasks import resolve_task
+
+        snapshot = await resolve_task(task_id)
+        self._pending_task_results[task_id] = {
+            "task_id": task_id,
+            "kind": snapshot["kind"] if snapshot else "unknown",
             "status": status,
-            "result": result_text,
+            "result": (snapshot.get("result") or "") if snapshot else "",
         }
-        # 部分终态不恢复：等待全部子代理终态
-        if len(self._pending_subagent_results) < len(self._wait_subagent_thread_ids):
+        # 部分终态不恢复：等待全部任务终态
+        if len(self._pending_task_results) < len(self._wait_task_ids):
             return
-        await self._resume_after_subagent_wait()
+        await self._resume_after_wait()
 
-    async def _resume_after_subagent_wait(self) -> None:
-        """全部子代理终态后恢复父 Graph（批量 fan-in，主事件循环新建协程）。
+    async def _resume_after_wait(self) -> None:
+        """全部等待任务终态后恢复父 Graph（批量 fan-in，主事件循环新建协程）。
 
-        以 Command(resume={interrupt_id: {"subagent_results": [...]}}) 恢复父 Graph，
+        以 Command(resume={interrupt_id: {"task_results": [...]}}) 恢复父 Graph，
         最终结束时释放 checkpointer + 移除会话槽 + 注销 awaiter。域差异
         （恢复执行方式 / 失败处理）由子类 ``_resume_execution`` /
         ``_handle_resume_failure`` 承担。
@@ -427,11 +432,16 @@ class SessionExecutor:
             self._suspended_since = None
             from langgraph.types import Command
 
-            subagent_results = [
-                {"subagent_thread_id": sid, "status": r["status"], "result": r["result"]}
-                for sid, r in self._pending_subagent_results.items()
+            task_results = [
+                {
+                    "task_id": tid,
+                    "kind": r.get("kind") or "unknown",
+                    "status": r["status"],
+                    "result": r["result"],
+                }
+                for tid, r in self._pending_task_results.items()
             ]
-            resume_value = {"subagent_results": subagent_results}
+            resume_value = {"task_results": task_results}
             resume_command = Command(resume={self._wait_interrupt_id: resume_value})
             await self._resume_execution(resume_command)
         except asyncio.CancelledError:
@@ -513,6 +523,15 @@ class SessionExecutor:
             from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
 
             get_lifecycle_manager().unregister_parent_awaiter(thread_id)
+            from Django_xm.apps.background_tasks.services.command_runner import cancel_owned_tasks_sync
+
+            try:
+                await sync_to_async(cancel_owned_tasks_sync, thread_sensitive=False)(thread_id)
+            except Exception:
+                logger.warning(
+                    f"[SessionExecutor] 取消会话后台命令失败（非致命，继续级联）: thread_id={thread_id}",
+                    exc_info=True,
+                )
             runtime = get_subagent_runtime()
             instances = await runtime.list_instances(thread_id)
             for inst in instances:
@@ -523,6 +542,13 @@ class SessionExecutor:
                     continue
                 try:
                     await runtime.terminate(inst.thread_id)
+                    try:
+                        await sync_to_async(cancel_owned_tasks_sync, thread_sensitive=False)(inst.thread_id)
+                    except Exception:
+                        logger.warning(
+                            f"[SessionExecutor] 取消子代理后台命令失败（非致命）: thread={inst.thread_id}",
+                            exc_info=True,
+                        )
                 except Exception:
                     logger.warning(
                         f"[SessionExecutor] 级联终止子代理失败（非致命）: "
@@ -1011,7 +1037,7 @@ class ResearchSessionExecutor(SessionExecutor):
             )
             return
         # 清理挂起标记：防挂起 watchdog（B6）在取消后对同一会话再次触发超时
-        # 终态化（FAILED 覆盖 CANCELLED）。与 _resume_after_subagent_wait 的
+        # 终态化（FAILED 覆盖 CANCELLED）。与 _resume_after_wait 的
         # 标记清理同构（挂起态由此真正结束，不再等待唤醒）。
         self._suspended = False
         self._suspended_since = None
@@ -1075,7 +1101,7 @@ class ResearchSessionExecutor(SessionExecutor):
         挂起态固化规则（保留会话槽 / 不释放 checkpointer / 不触发 sandbox
         清理）见共享骨架 ``_begin_suspended_wait``。
         """
-        self._begin_suspended_wait(result.interrupt_id, result.subagent_thread_ids)
+        self._begin_suspended_wait(result.interrupt_id, getattr(result, "task_ids", None) or [])
 
         # 业务等待挂起前落库：adapter 内存态（子代理工具条目 + 图层正文）随协程
         # 退出而销毁，先落库到 DB，保证挂起期间刷新浏览器/服务重启恢复可还原。
@@ -1092,7 +1118,7 @@ class ResearchSessionExecutor(SessionExecutor):
         await self._publish_status_change(ResearchTaskStatus.RUNNING, current_step="waiting_subagent")
         logger.info(
             f"[SessionExecutor] 业务等待挂起: thread_id={self.thread_id}, "
-            f"subagents={self._wait_subagent_thread_ids}, interrupt_id={result.interrupt_id}"
+            f"tasks={self._wait_task_ids}, interrupt_id={result.interrupt_id}"
         )
         await self._register_waiter()
 
@@ -1233,7 +1259,7 @@ class ChatSessionExecutor(SessionExecutor):
 
     async def _finalize_suspended_failure(self) -> None:
         # chat 无 research task：广播 STREAM_COMPLETED(success=False) 终结
-        # 前端等待态即可（与 _resume_after_subagent_wait 的 chat 异常分支同构）。
+        # 前端等待态即可（与 _resume_after_wait 的 chat 异常分支同构）。
         # 注：event_schema 无 STREAM_FAILED 类型（审计 F7 澄清：行为正确，
         # 失败信号即 STREAM_COMPLETED + data.success=False，勿按注释名误寻）。
         try:
@@ -1393,11 +1419,11 @@ class ChatSessionExecutor(SessionExecutor):
         挂起态固化规则见共享骨架 ``_begin_suspended_wait``。
         """
         interrupt_id = wait_info.get("interrupt_id", "")
-        subagent_thread_ids = wait_info.get("subagent_thread_ids", []) or []
-        self._begin_suspended_wait(interrupt_id, subagent_thread_ids)
+        task_ids = wait_info.get("task_ids", []) or []
+        self._begin_suspended_wait(interrupt_id, task_ids)
         logger.info(
             f"[SessionExecutor] chat 业务等待挂起: thread_id={self.thread_id}, "
-            f"subagents={subagent_thread_ids}, interrupt_id={interrupt_id}"
+            f"tasks={task_ids}, interrupt_id={interrupt_id}"
         )
         await self._register_waiter()
 

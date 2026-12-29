@@ -33,6 +33,9 @@ class ChatSession(AuditModel):
     mode = models.CharField(max_length=50, choices=ChatMode.choices, default=ChatMode.AGENT, verbose_name="对话模式")
     selected_knowledge_base = models.CharField(max_length=200, blank=True, null=True, verbose_name="选中的知识库")
     selected_knowledge_bases = models.JSONField(default=list, blank=True, verbose_name="选中的知识库列表")
+    # 最近一次用户请求的运行配置快照（模型/模式/工具/沙箱等），供后台任务完成通知
+    # 自动续跑 turn 复用，避免自动 turn 丢失用户选择的模型与工具配置。
+    last_run_config = models.JSONField(default=dict, blank=True, verbose_name="最近运行配置")
 
     class Meta:
         db_table = "chat_session"
@@ -80,6 +83,9 @@ class ChatMessage(AuditModel):
     # 由执行层（adapter.subagent_contents / chat data["_subagent_contents"]）在流结束时
     # 持久化，前端刷新后据此恢复子代理图层正文（与 tool_calls 同为消息级数据）。
     subagent_contents = models.JSONField(default=dict, blank=True, verbose_name="子代理图层正文")
+    # 后台任务（shell_exec run_in_background）状态快照：key=task_id，value=任务状态/输出预览；
+    # 随任务创建/终态更新，刷新后前端据此恢复后台任务卡片。
+    background_tasks = models.JSONField(default=dict, blank=True, verbose_name="后台任务状态")
     suggestions = models.JSONField(default=list, blank=True, verbose_name="建议问题")
     versions = models.JSONField(default=list, blank=True, verbose_name="消息版本")
     current_version = models.PositiveIntegerField(

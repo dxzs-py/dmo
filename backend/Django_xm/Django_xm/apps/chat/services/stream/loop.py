@@ -29,7 +29,7 @@ from Django_xm.apps.chat.services.stream_helpers import (
     process_stream_chunk,
 )
 from Django_xm.apps.chat.utils import _lcp_len
-from Django_xm.apps.tools.base import is_approval_interrupt, is_subagent_wait_interrupt
+from Django_xm.apps.tools.base import is_approval_interrupt, is_background_wait_interrupt
 from Django_xm.apps.tools.tool_event_extractor import ToolEventExtractor
 from Django_xm.common.event_schema import EventSource, EventType
 from Django_xm.common.execution_loop import run_astream_loop
@@ -475,11 +475,11 @@ async def run_stream_loop(
             # 信息后退出流，不产出审批 UI、不 Command(resume)——由执行器
             # （SessionExecutor）注册父 awaiter 并在子代理终态时唤醒续跑
             # （与 deep_research adapter 的 subagent_wait_suspend 同构，spec D4）。
-            wait_info = _detect_subagent_wait_suspend(mode_data)
+            wait_info = _detect_background_wait_suspend(mode_data)
             if wait_info:
                 suspend_box["suspend"] = wait_info
                 logger.info(
-                    f"[Loop] 业务等待挂起: subagents={wait_info['subagent_thread_ids']}, "
+                    f"[Loop] 业务等待挂起: tasks={wait_info['task_ids']}, "
                     f"interrupt_id={wait_info['interrupt_id']}"
                 )
             return
@@ -514,10 +514,10 @@ async def run_stream_loop(
         ):
             yield event
 
-        # 业务等待挂起（wait_for_subagent）：不 Command(resume)，直接退出循环——
-        # 由执行器接管（注册父 awaiter，子代理终态唤醒后以 resume_command 重入）
+        # 业务等待挂起（wait_for_subagent / wait_for_background_task）：不 Command(resume)，
+        # 直接退出循环——由执行器接管（注册父 awaiter，任务终态唤醒后以 resume_command 重入）
         if suspend_box.get("suspend"):
-            data["_subagent_wait_suspend"] = suspend_box["suspend"]
+            data["_background_wait_suspend"] = suspend_box["suspend"]
             break
 
         # 无审批中断：astream 正常结束
@@ -531,12 +531,12 @@ async def run_stream_loop(
         logger.info(f"[Loop] 审批恢复重入: resume_keys={list(resume_values.keys())}")
 
 
-def _detect_subagent_wait_suspend(mode_data: Any) -> dict | None:
-    """检测 updates chunk 中的子代理业务等待中断（wait_for_subagent，spec D4）。
+def _detect_background_wait_suspend(mode_data: Any) -> dict | None:
+    """检测 updates chunk 中的后台任务业务等待中断（wait_for_subagent / wait_for_background_task）。
 
-    非审批 interrupt：不产出审批 UI，仅返回挂起信息（subagent_thread_id +
-    interrupt_id），供执行器注册父 awaiter 并在子代理终态时 Command(resume) 续跑。
-    与 deep_research adapter 的 is_subagent_wait_interrupt 分支同构。
+    非审批 interrupt：不产出审批 UI，仅返回挂起信息（task_ids + interrupt_id），
+    供执行器注册父 awaiter 并在任务终态时 Command(resume) 续跑。
+    与 deep_research adapter 的 is_background_wait_interrupt 分支同构。
     """
     if not (isinstance(mode_data, dict) and "__interrupt__" in mode_data):
         return None
@@ -545,9 +545,9 @@ def _detect_subagent_wait_suspend(mode_data: Any) -> dict | None:
         return None
     for intr in interrupts:
         interrupt_value, _graph_id, langgraph_resume_id = extract_interrupt_ids(intr)
-        if is_subagent_wait_interrupt(interrupt_value):
+        if is_background_wait_interrupt(interrupt_value):
             return {
-                "subagent_thread_ids": interrupt_value.get("subagent_thread_ids", []) or [],
+                "task_ids": interrupt_value.get("task_ids", []) or [],
                 "interrupt_id": langgraph_resume_id,
             }
     return None
@@ -633,6 +633,7 @@ async def _collect_chat_approvals(
                     source_id=ctx.session_id or "",
                     interrupt_id=tool_call_id,
                     approval_data=approval_data,
+                    user_id=data.get("user_id"),
                 )
                 logger.info(f"[Approval] DB记录已创建: interrupt_id={tool_call_id}, session={ctx.session_id}")
             except Exception:

@@ -81,7 +81,7 @@ class SyncApprovalNotSupportedError(RuntimeError):
 # （spawn_sub_agent 已承担派发侧审批）。该清单内的工具保持原"无策略"分支
 # 行为：注册 ToolCallContext（完整参数）+ 发布 TOOL_CALL_PENDING，不审批。
 # 清单外的一切未注册工具一律走 UnregisteredToolApprovalPolicy 兜底审批。
-SYSTEM_ORCHESTRATION_TOOLS = frozenset({"wait_for_subagent"})
+SYSTEM_ORCHESTRATION_TOOLS = frozenset({"wait_for_subagent", "wait_for_background_task"})
 
 
 class ApprovalMiddleware(AgentMiddleware):
@@ -105,6 +105,7 @@ class ApprovalMiddleware(AgentMiddleware):
             READ_ONLY_TOOL_WHITELIST,
             AttachmentRagSearchApprovalPolicy,
             AttachmentReaderApprovalPolicy,
+            BackgroundTaskControlApprovalPolicy,
             EditFileApprovalPolicy,
             # deepagents 框架工具审批策略
             # deepagents FilesystemMiddleware 提供的工具名称与项目自定义工具不同，
@@ -137,6 +138,10 @@ class ApprovalMiddleware(AgentMiddleware):
             AttachmentReaderApprovalPolicy(),
             # 子代理派生工具策略（spawn_sub_agent）
             SpawnApprovalPolicy(),
+            # 后台任务管理工具（list/get/cancel）：SAFE 自动通过（仅审计）
+            BackgroundTaskControlApprovalPolicy("list_background_tasks"),
+            BackgroundTaskControlApprovalPolicy("get_background_task_result"),
+            BackgroundTaskControlApprovalPolicy("cancel_background_task"),
             # 其他副作用工具策略（deepagents write_todos + 项目自定义 todo_write）
             TodoWriteApprovalPolicy(),
             TodoWriteFileApprovalPolicy(),

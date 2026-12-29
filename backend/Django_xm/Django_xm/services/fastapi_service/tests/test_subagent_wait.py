@@ -26,7 +26,7 @@ django.setup()
 
 from Django_xm.apps.ai_engine.models import SubAgentStatus
 from Django_xm.apps.ai_engine.subagent_runtime.adapters.langgraph_adapter import LangGraphAdapter
-from Django_xm.apps.tools.base import is_approval_interrupt, is_subagent_wait_interrupt
+from Django_xm.apps.tools.base import is_approval_interrupt, is_background_wait_interrupt
 from Django_xm.services.fastapi_service.session_executor import ResearchSessionExecutor, SessionExecutor
 
 _MODULE = "Django_xm.services.fastapi_service.session_executor"
@@ -50,18 +50,18 @@ def _make_executor(thread_id="t1", **kw):
 class TestSubAgentWaitInterruptPredicate(unittest.TestCase):
     """interrupt 判定：业务等待与审批中断完全隔离。"""
 
-    def test_subagent_wait_true(self):
-        self.assertTrue(is_subagent_wait_interrupt({"_subagent_wait": True, "subagent_thread_id": "s"}))
-        self.assertFalse(is_approval_interrupt({"_subagent_wait": True, "subagent_thread_id": "s"}))
+    def test_background_wait_true(self):
+        self.assertTrue(is_background_wait_interrupt({"_background_wait": True, "task_ids": ["s"]}))
+        self.assertFalse(is_approval_interrupt({"_background_wait": True, "task_ids": ["s"]}))
 
     def test_approval_true(self):
         self.assertTrue(is_approval_interrupt({"_approval": True, "requests": []}))
-        self.assertFalse(is_subagent_wait_interrupt({"_approval": True, "requests": []}))
+        self.assertFalse(is_background_wait_interrupt({"_approval": True, "requests": []}))
 
     def test_neither(self):
-        self.assertFalse(is_subagent_wait_interrupt({}))
-        self.assertFalse(is_subagent_wait_interrupt(None))
-        self.assertFalse(is_subagent_wait_interrupt({"foo": "bar"}))
+        self.assertFalse(is_background_wait_interrupt({}))
+        self.assertFalse(is_background_wait_interrupt(None))
+        self.assertFalse(is_background_wait_interrupt({"foo": "bar"}))
 
 
 class TestWaitForSubAgentFormat(unittest.TestCase):
@@ -71,7 +71,7 @@ class TestWaitForSubAgentFormat(unittest.TestCase):
         from Django_xm.apps.agent_hub.subagent_tools.wait import format_subagent_results_text
 
         out = format_subagent_results_text(
-            [{"subagent_thread_id": "sub1", "status": "completed", "result": "hello"}],
+            [{"task_id": "sub1", "status": "completed", "result": "hello"}],
             result_max_chars=5000,
             total_budget_chars=48000,
         )
@@ -82,7 +82,7 @@ class TestWaitForSubAgentFormat(unittest.TestCase):
         from Django_xm.apps.agent_hub.subagent_tools.wait import format_subagent_results_text
 
         out = format_subagent_results_text(
-            [{"subagent_thread_id": "sub1", "status": "failed", "result": ""}],
+            [{"task_id": "sub1", "status": "failed", "result": ""}],
             result_max_chars=5000,
             total_budget_chars=48000,
         )
@@ -98,19 +98,27 @@ class TestWaitForSubAgentFormat(unittest.TestCase):
 
 
 class TestHandleSuspend(unittest.TestCase):
-    """_handle_suspend：置挂起态 + 注册父 awaiter（子代理未终态时）。"""
+    """_handle_suspend：置挂起态 + 注册父 awaiter（任务未终态时）。"""
+
+    @staticmethod
+    def _running_snapshot(task_id):
+        return {
+            "task_id": task_id,
+            "kind": "subagent",
+            "status": "running",
+            "result": "",
+        }
 
     def test_registers_awaiter(self):
         async def _case():
             ex = _make_executor()
-            result = SimpleNamespace(interrupt_id="int1", subagent_thread_ids=["sub1"])
-            runtime = mock.Mock()
-            runtime.get_instance = mock.AsyncMock(return_value=SimpleNamespace(status="running"))
+            result = SimpleNamespace(interrupt_id="int1", task_ids=["sub1"])
             lm = mock.Mock()
             with mock.patch(f"{_MODULE}._update_task_status", new_callable=mock.AsyncMock), mock.patch.object(
                 SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock
             ), mock.patch(
-                "Django_xm.apps.ai_engine.subagent_runtime.get_subagent_runtime", return_value=runtime
+                "Django_xm.apps.background_tasks.services.tasks.resolve_task",
+                new=mock.AsyncMock(return_value=self._running_snapshot("sub1")),
             ), mock.patch(
                 "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager", return_value=lm
             ), mock.patch.object(
@@ -120,29 +128,24 @@ class TestHandleSuspend(unittest.TestCase):
 
             self.assertTrue(ex._suspended)
             self.assertEqual(ex._wait_interrupt_id, "int1")
-            self.assertEqual(ex._wait_subagent_thread_ids, ["sub1"])
-            lm.register_parent_awaiter.assert_called_once_with("t1", make_awaiter.return_value)
+            self.assertEqual(ex._wait_task_ids, ["sub1"])
+            lm.register_parent_awaiter.assert_called_once_with(
+                "t1", make_awaiter.return_value, waiting_for={"sub1"}
+            )
 
         asyncio.run(_case())
 
     def test_second_suspend_clears_stale_results(self):
-        """跨多轮 wait 竞态修复：新一轮挂起清空上一轮残留的子代理终态结果，
-        防止 _register_waiter 兜底被旧数据误判"全部已终态"提前恢复父 Graph
-        （根因：残留累积 → len(残留) >= len(新等待列表) 提前满足 → 任务提前
-        completed 而子代理仍在后台运行）。"""
         async def _case():
             ex = _make_executor()
-            # 模拟第一轮 wait 的残留（真实场景：跨多轮 wait_for_subagent 累积不清空）
-            ex._pending_subagent_results = {"sub1": {"status": "completed", "result": "old"}}
-            result = SimpleNamespace(interrupt_id="int2", subagent_thread_ids=["sub2"])
-            runtime = mock.Mock()
-            # sub2 仍运行中：若残留未清空，len({sub1}) >= len(["sub2"]) 会误判"全部已终态"
-            runtime.get_instance = mock.AsyncMock(return_value=SimpleNamespace(status="running"))
+            ex._pending_task_results = {"sub1": {"status": "completed", "result": "old"}}
+            result = SimpleNamespace(interrupt_id="int2", task_ids=["sub2"])
             lm = mock.Mock()
             with mock.patch(f"{_MODULE}._update_task_status", new_callable=mock.AsyncMock), mock.patch.object(
                 SessionExecutor, "_publish_status_change", new_callable=mock.AsyncMock
             ), mock.patch(
-                "Django_xm.apps.ai_engine.subagent_runtime.get_subagent_runtime", return_value=runtime
+                "Django_xm.apps.background_tasks.services.tasks.resolve_task",
+                new=mock.AsyncMock(return_value=self._running_snapshot("sub2")),
             ), mock.patch(
                 "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager", return_value=lm
             ), mock.patch.object(
@@ -150,35 +153,34 @@ class TestHandleSuspend(unittest.TestCase):
             ) as make_awaiter:
                 await ex._handle_suspend(result)
 
-            # 修复生效断言：残留已清空、未提前恢复、正确注册 awaiter
-            self.assertEqual(ex._pending_subagent_results, {})
-            self.assertEqual(ex._wait_subagent_thread_ids, ["sub2"])
-            lm.register_parent_awaiter.assert_called_once_with("t1", make_awaiter.return_value)
+            self.assertEqual(ex._pending_task_results, {})
+            self.assertEqual(ex._wait_task_ids, ["sub2"])
+            lm.register_parent_awaiter.assert_called_once_with(
+                "t1", make_awaiter.return_value, waiting_for={"sub2"}
+            )
 
         asyncio.run(_case())
 
     def test_chat_wait_suspend_clears_stale_results(self):
-        """chat 模式业务等待挂起同样清空残留（与 research 版 _handle_suspend 同构）。"""
         async def _case():
             ex = _make_executor(session_type="chat")
-            ex._pending_subagent_results = {"sub1": {"status": "completed", "result": "old"}}
-            runtime = mock.Mock()
-            runtime.get_instance = mock.AsyncMock(return_value=SimpleNamespace(status="running"))
+            ex._pending_task_results = {"sub1": {"status": "completed", "result": "old"}}
             lm = mock.Mock()
             with mock.patch(
-                "Django_xm.apps.ai_engine.subagent_runtime.get_subagent_runtime", return_value=runtime
+                "Django_xm.apps.background_tasks.services.tasks.resolve_task",
+                new=mock.AsyncMock(return_value=self._running_snapshot("sub2")),
             ), mock.patch(
                 "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager", return_value=lm
             ), mock.patch.object(
                 SessionExecutor, "_make_parent_awaiter", return_value=mock.Mock()
             ) as make_awaiter:
-                await ex._handle_chat_wait_suspend(
-                    {"interrupt_id": "int2", "subagent_thread_ids": ["sub2"]}
-                )
+                await ex._handle_chat_wait_suspend({"interrupt_id": "int2", "task_ids": ["sub2"]})
 
-            self.assertEqual(ex._pending_subagent_results, {})
-            self.assertEqual(ex._wait_subagent_thread_ids, ["sub2"])
-            lm.register_parent_awaiter.assert_called_once_with("t1", make_awaiter.return_value)
+            self.assertEqual(ex._pending_task_results, {})
+            self.assertEqual(ex._wait_task_ids, ["sub2"])
+            lm.register_parent_awaiter.assert_called_once_with(
+                "t1", make_awaiter.return_value, waiting_for={"sub2"}
+            )
 
         asyncio.run(_case())
 
@@ -186,17 +188,17 @@ class TestHandleSuspend(unittest.TestCase):
 class TestResumeAfterSubAgentWait(unittest.TestCase):
     """调度器唤醒：mismatch 忽略 / 正常恢复并清理。"""
 
-    def test_ignores_non_waiting_subagent(self):
+    def test_ignores_non_waiting_task(self):
         async def _case():
             ex = _make_executor()
-            ex._wait_subagent_thread_ids = ["sub1"]
+            ex._wait_task_ids = ["sub1"]
             ex._suspended = True
             with mock.patch.object(
                 ResearchSessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
             ) as execute, mock.patch.object(
                 SessionExecutor, "_release_checkpointer", new_callable=mock.AsyncMock
             ) as release:
-                await ex._on_subagent_finished("sub2", "completed")
+                await ex._on_task_finished("sub2", "completed")
 
             execute.assert_not_awaited()
             release.assert_not_awaited()
@@ -208,10 +210,12 @@ class TestResumeAfterSubAgentWait(unittest.TestCase):
         async def _case():
             ex = _make_executor()
             ex._agent = mock.Mock()
-            ex._wait_subagent_thread_ids = ["sub1"]
+            ex._wait_task_ids = ["sub1"]
             ex._wait_interrupt_id = "int1"
             ex._suspended = True
-            ex._pending_subagent_results = {"sub1": {"status": "completed", "result": "result text"}}
+            ex._pending_task_results = {
+                "sub1": {"task_id": "sub1", "kind": "subagent", "status": "completed", "result": "result text"}
+            }
             lm = mock.Mock()
             with mock.patch.object(
                 ResearchSessionExecutor, "_execute_and_handle", new_callable=mock.AsyncMock
@@ -220,15 +224,15 @@ class TestResumeAfterSubAgentWait(unittest.TestCase):
             ), mock.patch(
                 "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager", return_value=lm
             ):
-                await ex._resume_after_subagent_wait()
+                await ex._resume_after_wait()
 
             execute.assert_awaited_once()
-            # Command(resume={interrupt_id: {"subagent_results": [...]}}) 的 interrupt_id 键必须匹配
             args, _ = execute.call_args
             resume_cmd = args[0]
             self.assertEqual(list(resume_cmd.resume.keys()), ["int1"])
-            results = resume_cmd.resume["int1"]["subagent_results"]
+            results = resume_cmd.resume["int1"]["task_results"]
             self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["task_id"], "sub1")
             self.assertEqual(results[0]["status"], "completed")
             self.assertEqual(results[0]["result"], "result text")
             ex.manager.remove_session.assert_called_once_with("t1")
@@ -262,29 +266,29 @@ class TestSubAgentNestedWaitAdapter(unittest.TestCase):
     """子代理嵌套业务等待（langgraph_adapter 业务 wait 分支）。
 
     覆盖：wait 中断检测（与审批中断隔离）、竞态兜底（孙代理已全终态直接恢复）、
-    awaiter 注册 + 孙代理终态累积恢复（runtime.resume 携带 subagent_results）。
+    awaiter 注册 + 任务终态累积恢复（runtime.resume 携带 task_results）。
     """
 
     @staticmethod
     def _make_adapter(runtime):
         return LangGraphAdapter(runtime, graph_factory=mock.AsyncMock())
 
-    def test_detect_subagent_wait_interrupt(self):
+    def test_detect_background_wait_interrupt(self):
         adapter = self._make_adapter(mock.Mock())
         state = SimpleNamespace(
             tasks=[
                 SimpleNamespace(
                     interrupts=[
                         SimpleNamespace(
-                            value={"_subagent_wait": True, "subagent_thread_ids": ["g1", "g2"]},
+                            value={"_background_wait": True, "task_ids": ["g1", "g2"]},
                             id="wait-int-1",
                         )
                     ]
                 )
             ]
         )
-        info = adapter._detect_subagent_wait_interrupt(state)
-        self.assertEqual(info["subagent_thread_ids"], ["g1", "g2"])
+        info = adapter._detect_background_wait_interrupt(state)
+        self.assertEqual(info["task_ids"], ["g1", "g2"])
         self.assertEqual(info["interrupt_id"], "wait-int-1")
 
     def test_detect_returns_none_for_approval_interrupt(self):
@@ -298,84 +302,79 @@ class TestSubAgentNestedWaitAdapter(unittest.TestCase):
                 )
             ]
         )
-        self.assertIsNone(adapter._detect_subagent_wait_interrupt(state))
+        self.assertIsNone(adapter._detect_background_wait_interrupt(state))
 
     def test_wait_suspend_race_all_terminal_resumes_directly(self):
-        """TOCTOU 修复（round3 2.6）：孙代理已全部终态 → 注册后复核补投恢复。
-
-        新语义：awaiter 先注册（注册点之后的 lifecycle 回调必然送达），
-        再复核 DB 终态并经 awaiter 补投——恢复路径与 lifecycle 回调统一，
-        resume-once 守卫保证只恢复一次。
-        """
+        """TOCTOU 修复：任务已全部终态 → 注册后复核补投恢复（resume-once 守卫）。"""
         runtime = mock.Mock()
         runtime._update_status = mock.AsyncMock()
-        runtime.get_instance = mock.AsyncMock(
-            return_value=SimpleNamespace(status=SubAgentStatus.COMPLETED, result_preview="r1")
-        )
         runtime.resume = mock.AsyncMock()
         adapter = self._make_adapter(runtime)
         instance = SimpleNamespace(thread_id="sub_a", parent_thread_id="s1", metadata={})
+        snapshot = {
+            "task_id": "g1",
+            "kind": "subagent",
+            "status": "completed",
+            "result": "r1",
+        }
         with mock.patch(
             "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager"
-        ) as glm:
+        ) as glm, mock.patch(
+            "Django_xm.apps.background_tasks.services.tasks.resolve_task",
+            new=mock.AsyncMock(return_value=snapshot),
+        ):
             lm = mock.Mock()
             glm.return_value = lm
             asyncio.run(
-                adapter._handle_subagent_wait_suspend(
-                    instance, {"subagent_thread_ids": ["g1"], "interrupt_id": "wait-1"}
+                adapter._handle_background_wait_suspend(
+                    instance, {"task_ids": ["g1"], "interrupt_id": "wait-1"}
                 )
             )
         runtime._update_status.assert_awaited_with(
             "sub_a",
             SubAgentStatus.RUNNING,
-            pending_interrupt_info={"interrupt_id": "wait-1", "_subagent_wait": True},
+            pending_interrupt_info={"interrupt_id": "wait-1", "_background_wait": True},
         )
-        # 先注册（注册点之后的终态回调必然送达），复核补投经同一 awaiter
         lm.register_parent_awaiter.assert_called_once()
+        self.assertEqual(lm.register_parent_awaiter.call_args.kwargs["waiting_for"], {"g1"})
         runtime.resume.assert_awaited_once()
         payload = runtime.resume.await_args.args[1]
         self.assertEqual(
             payload,
-            {"subagent_results": [{"subagent_thread_id": "g1", "status": "completed", "result": "r1"}]},
+            {"task_results": [{"task_id": "g1", "kind": "subagent", "status": "completed", "result": "r1"}]},
         )
-
-        # resume-once 守卫：重复投递（lifecycle 回调与复核补投竞态重叠）
-        # 不产生第二次恢复
         awaiter = lm.register_parent_awaiter.call_args.args[1]
         asyncio.run(awaiter("g1", SubAgentStatus.COMPLETED))
         runtime.resume.assert_awaited_once()
 
     def test_wait_suspend_registers_awaiter_and_resumes(self):
-        """孙代理未终态 → 注册 awaiter；终态后累积结果并恢复。"""
+        """任务未终态 → 注册 awaiter；终态后累积结果并恢复。"""
         runtime = mock.Mock()
         runtime._update_status = mock.AsyncMock()
-        runtime.get_instance = mock.AsyncMock(
-            return_value=SimpleNamespace(status=SubAgentStatus.RUNNING, result_preview="")
-        )
+        runtime.resume = mock.AsyncMock()
         adapter = self._make_adapter(runtime)
         instance = SimpleNamespace(thread_id="sub_a", parent_thread_id="s1", metadata={})
+        running = {"task_id": "g1", "kind": "subagent", "status": "running", "result": ""}
+        done = {"task_id": "g1", "kind": "subagent", "status": "completed", "result": "r2"}
         with mock.patch(
             "Django_xm.apps.ai_engine.subagent_runtime.lifecycle.get_lifecycle_manager"
-        ) as glm:
+        ) as glm, mock.patch(
+            "Django_xm.apps.background_tasks.services.tasks.resolve_task",
+            new=mock.AsyncMock(side_effect=[running, done]),
+        ):
             lm = mock.Mock()
             glm.return_value = lm
             asyncio.run(
-                adapter._handle_subagent_wait_suspend(
-                    instance, {"subagent_thread_ids": ["g1"], "interrupt_id": "wait-1"}
+                adapter._handle_background_wait_suspend(
+                    instance, {"task_ids": ["g1"], "interrupt_id": "wait-1"}
                 )
             )
             self.assertEqual(lm.register_parent_awaiter.call_count, 1)
             awaiter = lm.register_parent_awaiter.call_args.args[1]
-
-            # 孙代理终态：累积结果并触发恢复（awaiter 内 unregister 落在同一 mock manager）
-            runtime.get_instance = mock.AsyncMock(
-                return_value=SimpleNamespace(status=SubAgentStatus.COMPLETED, result_preview="r2")
-            )
-            runtime.resume = mock.AsyncMock()
             asyncio.run(awaiter("g1", SubAgentStatus.COMPLETED))
         runtime.resume.assert_awaited_once_with(
             "sub_a",
-            {"subagent_results": [{"subagent_thread_id": "g1", "status": "completed", "result": "r2"}]},
+            {"task_results": [{"task_id": "g1", "kind": "subagent", "status": "completed", "result": "r2"}]},
         )
         lm.unregister_parent_awaiter.assert_called_once_with("sub_a")
 
@@ -492,7 +491,7 @@ class TestSubAgentToolEventInterruptPassthrough(unittest.TestCase):
         request.state = mock.Mock()
 
         async def _execute(_req):
-            raise GraphInterrupt({"_subagent_wait": True, "subagent_thread_ids": ["g1"]})
+            raise GraphInterrupt({"_background_wait": True, "task_ids": ["g1"]})
 
         with mock.patch(
             "Django_xm.apps.agent_hub.builders.subagent_support._read_subagent_thread_id",

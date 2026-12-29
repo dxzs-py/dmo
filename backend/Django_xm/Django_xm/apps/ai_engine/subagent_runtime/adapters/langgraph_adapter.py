@@ -324,9 +324,9 @@ class LangGraphAdapter(BaseRuntimeAdapter):
         if state is not None and getattr(state, "next", None):
             # 业务等待中断（wait_for_subagent，等待孙代理终态，非用户审批）：
             # 保持 RUNNING + 注册父 awaiter，孙代理终态时由 lifecycle_manager 唤醒恢复。
-            wait_info = self._detect_subagent_wait_interrupt(state)
+            wait_info = self._detect_background_wait_interrupt(state)
             if wait_info:
-                await self._handle_subagent_wait_suspend(instance, wait_info)
+                await self._handle_background_wait_suspend(instance, wait_info)
                 return
             # 审批中断：写 pending_interrupt_info，退出协程等外部 resume
             pending = self._extract_interrupt_info(state)
@@ -428,53 +428,41 @@ class LangGraphAdapter(BaseRuntimeAdapter):
 
     # ── 业务等待挂起（wait_for_subagent，嵌套子代理） ─────────────────────
     #
-    # 子代理内部可再次 spawn 孙代理并 wait_for_subagent。wait 中断（_subagent_wait）
-    # 与审批中断（_approval）不同：无需用户确认，孙代理终态后自动恢复。
+    # 子代理内部可再次派发子代理/后台命令并等待结果。wait 中断（_background_wait）
+    # 与审批中断（_approval）不同：无需用户确认，任务终态后自动恢复。
     # 实现与主 agent（SessionExecutor._register_waiter）同构：
     # - 保持 RUNNING（子代理确实未完成，前端"执行中"语义准确），
-    #   pending_interrupt_info 记录 wait 中断 id + _subagent_wait 标记（runtime.resume 校验放行）；
-    # - 注册父 awaiter（subagent_thread_id → 回调），孙代理终态时由
-    #   lifecycle_manager.on_subagent_finished 按 parent_thread_id 唤醒；
-    # - 全部孙代理终态 → runtime.resume(thread_id, {"subagent_results": [...]})
+    #   pending_interrupt_info 记录 wait 中断 id + _background_wait 标记（runtime.resume 校验放行）；
+    # - 注册父 awaiter（owner thread_id → 回调，waiting_for=任务集合），任务终态时由
+    #   lifecycle_manager.on_task_finished 按 owner_thread_id 唤醒；
+    # - 全部任务终态 → runtime.resume(thread_id, {"task_results": [...]})
     #   → adapter 以 Command(resume={wait_interrupt_id: payload}) 断点续跑。
 
-    def _detect_subagent_wait_interrupt(self, state: Any) -> dict | None:
-        """检测业务等待中断（wait_for_subagent）。
-
-        Returns:
-            {"subagent_thread_ids": [...], "interrupt_id": LangGraph interrupt id,
-             "deadline": wait_for_subagent 携带的超时截止时间戳（epoch 秒，旧
-             payload 无此键为 None），供 _handle_subagent_wait_suspend 持久化，
-             超时清扫任务（subagent_wait_tasks）据此定位过期等待}
-            未命中返回 None。
-        """
-        from Django_xm.apps.tools.base import is_subagent_wait_interrupt
+    def _detect_background_wait_interrupt(self, state: Any) -> dict | None:
+        """检测业务等待中断（wait_for_subagent / wait_for_background_task）。"""
+        from Django_xm.apps.tools.base import is_background_wait_interrupt
 
         for task in getattr(state, "tasks", []) or []:
             for intr in getattr(task, "interrupts", []) or []:
                 value = getattr(intr, "value", None)
-                if is_subagent_wait_interrupt(value):
-                    subagent_thread_ids = value.get("subagent_thread_ids", []) or []
+                if is_background_wait_interrupt(value):
+                    task_ids = value.get("task_ids", []) or []
                     return {
-                        "subagent_thread_ids": list(subagent_thread_ids),
+                        "task_ids": list(task_ids),
                         "interrupt_id": getattr(intr, "id", "") or "",
                         "deadline": value.get("deadline"),
                     }
         return None
 
-    async def _handle_subagent_wait_suspend(self, instance: Any, wait_info: dict) -> None:
-        """子代理业务等待挂起：保持 RUNNING + 注册父 awaiter（孙代理终态唤醒）。"""
+    async def _handle_background_wait_suspend(self, instance: Any, wait_info: dict) -> None:
+        """子代理业务等待挂起：保持 RUNNING + 注册父 awaiter（任务终态唤醒）。"""
         thread_id = instance.thread_id
-        subagent_thread_ids = wait_info["subagent_thread_ids"]
+        task_ids = wait_info["task_ids"]
         interrupt_id = wait_info["interrupt_id"]
 
-        # 挂起信息：RUNNING + _subagent_wait 标记（runtime.resume 校验放行，
-        # Command(resume={interrupt_id: ...}) 使用 interrupt_id 断点续跑）。
-        # deadline 由 wait_for_subagent interrupt payload 携带（旧 payload 无此
-        # 键则不写），供超时清扫任务（subagent_wait_tasks）定位过期等待。
         pending_info: dict = {
             "interrupt_id": interrupt_id,
-            "_subagent_wait": True,
+            "_background_wait": True,
         }
         deadline = wait_info.get("deadline")
         if deadline is not None:
@@ -485,84 +473,64 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             pending_interrupt_info=pending_info,
         )
         logger.info(
-            f"子代理业务等待挂起: {thread_id}, subagents={subagent_thread_ids}, "
-            f"interrupt_id={interrupt_id}"
+            f"子代理业务等待挂起: {thread_id}, tasks={task_ids}, interrupt_id={interrupt_id}"
         )
 
-        # TOCTOU 修复（round3 2.6）：先注册 awaiter，再复核 DB 终态。
-        # 旧实现「先查终态 → 再注册」在两步之间存在竞态窗口：孙代理在
-        # 查询之后、注册之前终态时，其终态回调（on_subagent_finished）
-        # 找不到 awaiter 被丢弃 → 父会话永久等待（挂到 watchdog）。
-        # 注册后复核把窗口收敛到「注册点之后」——此后回调必然送达；
-        # 复核命中的已终态孙代理经 awaiter 补投（与 lifecycle 回调同一路径，
-        # 与回调的重复投递由 _make_subagent_wait_awaiter 的 resume-once
-        # 守卫幂等吸收）。
+        # TOCTOU 修复：先注册 awaiter，再复核 DB 终态（复核命中经 awaiter 补投，
+        # 与 lifecycle 回调重复投递由 resume-once 守卫幂等吸收）。
         from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
+        from Django_xm.apps.background_tasks.services.tasks import is_terminal_status, resolve_task
 
-        awaiter = self._make_subagent_wait_awaiter(instance, subagent_thread_ids)
-        get_lifecycle_manager().register_parent_awaiter(thread_id, awaiter)
+        awaiter = self._make_wait_awaiter(instance, task_ids)
+        get_lifecycle_manager().register_parent_awaiter(
+            thread_id, awaiter, waiting_for=set(task_ids)
+        )
 
-        for sid in subagent_thread_ids:
-            inst = await self.runtime.get_instance(sid)
-            if inst is not None and inst.status in (SubAgentStatus.COMPLETED, SubAgentStatus.FAILED):
-                await awaiter(sid, inst.status)
+        for task_id in task_ids:
+            snapshot = await resolve_task(task_id)
+            if snapshot is not None and is_terminal_status(snapshot["kind"], snapshot["status"]):
+                await awaiter(task_id, snapshot["status"])
 
-    def _make_subagent_wait_awaiter(self, instance: Any, subagent_thread_ids: list[str]):
-        """构造父 awaiter（孙代理终态回调）：全部终态后恢复子代理 graph。
+    def _make_wait_awaiter(self, instance: Any, task_ids: list[str]):
+        """构造父 awaiter（任务终态回调）：全部终态后恢复子代理 graph。"""
+        from Django_xm.apps.background_tasks.services.tasks import resolve_task
 
-        孙代理终态在其独立线程/事件循环触发（_notify_finished），awaiter 在该
-        loop 中被 lifecycle_manager await。恢复（runtime.resume → adapter.resume）
-        自行新建线程执行子代理 graph，不依赖本 loop 存活（子代理挂起协程的 loop
-        在 _run_in_thread 结束时已 close），故直接 await 而非调度回原 loop。
-
-        并发安全（round3 2.6）：多个孙代理终态回调在不同线程并发到达，且
-        注册后复核（_handle_subagent_wait_suspend）可能与 lifecycle 回调对
-        同一 sid 重复投递——resume-once 守卫（threading.Event + 锁保护临界区，
-        锁不跨 await：DB 读取在锁外、判定与置位在锁内）保证 runtime.resume
-        恰好触发一次。
-        """
         collected: dict[str, dict] = {}
         resume_lock = threading.Lock()
         resumed = threading.Event()
 
-        async def _awaiter(subagent_thread_id: str, status: str) -> None:
-            if subagent_thread_id not in subagent_thread_ids or resumed.is_set():
+        async def _awaiter(task_id: str, status: str) -> None:
+            if task_id not in task_ids or resumed.is_set():
                 return
-            inst = await self.runtime.get_instance(subagent_thread_id)
+            snapshot = await resolve_task(task_id)
             with resume_lock:
                 if resumed.is_set():
                     return
-                collected[subagent_thread_id] = {
+                collected[task_id] = {
+                    "task_id": task_id,
+                    "kind": snapshot["kind"] if snapshot else "unknown",
                     "status": status,
-                    "result": (inst.result_preview if inst is not None else "") or "",
+                    "result": (snapshot.get("result") or "") if snapshot else "",
                 }
-                if len(collected) < len(subagent_thread_ids):
+                if len(collected) < len(task_ids):
                     return
                 resumed.set()
-            await self._resume_subagent_after_wait(instance, subagent_thread_ids, collected)
+            await self._resume_after_wait(instance, task_ids, collected)
 
         return _awaiter
 
-    async def _resume_subagent_after_wait(
-        self, instance: Any, subagent_thread_ids: list[str], results: dict[str, dict]
+    async def _resume_after_wait(
+        self, instance: Any, task_ids: list[str], results: dict[str, dict]
     ) -> None:
-        """全部孙代理终态后恢复子代理 graph（runtime.resume → Command(resume) 续跑）。"""
+        """全部任务终态后恢复子代理 graph（runtime.resume → Command(resume) 续跑）。"""
         thread_id = instance.thread_id
         from Django_xm.apps.ai_engine.subagent_runtime.lifecycle import get_lifecycle_manager
 
         get_lifecycle_manager().unregister_parent_awaiter(thread_id)
-        subagent_results = [
-            {
-                "subagent_thread_id": sid,
-                "status": results[sid]["status"],
-                "result": results[sid]["result"],
-            }
-            for sid in subagent_thread_ids
-            if sid in results
-        ]
-        logger.info(f"子代理业务等待恢复: {thread_id}, subagents={subagent_thread_ids}")
+        task_results = [results[tid] for tid in task_ids if tid in results]
+        logger.info(f"子代理业务等待恢复: {thread_id}, tasks={task_ids}")
         try:
-            await self.runtime.resume(thread_id, {"subagent_results": subagent_results})
+            await self.runtime.resume(thread_id, {"task_results": task_results})
         except Exception:
             logger.exception(f"子代理业务等待恢复失败: {thread_id}")
 

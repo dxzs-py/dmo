@@ -47,7 +47,7 @@ class ResearchResult:
     # 业务等待挂起（spec D4，非审批）：父 Graph 等待子代理结果，退出协程待调度器唤醒。
     # 支持批量（fan-out/fan-in）：一次等待多个子代理，全部终态后一次性恢复。
     suspended: bool = False
-    subagent_thread_ids: list[str] = None
+    task_ids: list[str] = None
     interrupt_id: str = ""
 
 
@@ -196,7 +196,7 @@ async def execute_research_async(
             main_content=result.get("main_content") or "",
             raw_result=result,
             suspended=suspended,
-            subagent_thread_ids=result.get("subagent_thread_ids", []) or [],
+            task_ids=result.get("task_ids", []) or [],
             interrupt_id=result.get("interrupt_id", ""),
         )
     finally:

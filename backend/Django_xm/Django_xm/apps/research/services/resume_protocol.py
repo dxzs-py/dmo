@@ -4,7 +4,7 @@
 - ``handle_resume_interrupt``：单个 ``__interrupt__`` 条目的协议处理——
   审批中断解析 → 实时通知审批回调（暂停/恢复超时计时）→ 按
   ``langgraph_resume_id`` 分组写入 ``resume_values``；业务等待挂起判定
-  （wait_for_subagent → 返回挂起 info，由调用方终止流）。
+  （wait_for_subagent / wait_for_background_task → 返回挂起 info，由调用方终止流）。
 
 纯协议函数（无会话状态；resume_values 由调用方持有并原地写入）。
 被 ``adapter.py`` 的 ``_handle_updates`` 消费（公共执行循环 updates 模式）。
@@ -35,7 +35,7 @@ async def handle_resume_interrupt(
     原样迁移自 ``astream_research_with_interrupts`` 的 ``_handle_updates``
     内联逻辑（E6 三边界拆分：resume_protocol），行为等价：
 
-    - 业务等待挂起（spec D4，wait_for_subagent 触发）：返回挂起 info dict，
+    - 业务等待挂起（wait_for_subagent / wait_for_background_task 触发）：返回挂起 info dict，
       调用方写入 ``suspend_box["suspend"]`` 后退出流（不产出审批 UI、
       不 Command(resume)，由外层返回 suspended 结果）；
     - 审批中断：公共解析器统一批量/单工具格式 → 实时通知审批回调
@@ -53,12 +53,12 @@ async def handle_resume_interrupt(
             必须是 LangGraph Interrupt.id）
 
     Returns:
-        业务等待挂起 info dict（{"subagent_thread_ids", "interrupt_id"}）；
+        业务等待挂起 info dict（{"task_ids", "interrupt_id"}）；
         None = 非挂起（决策已写入 resume_values 或条目被跳过）。
     """
     from langgraph.types import Interrupt
 
-    from Django_xm.apps.tools.base import is_approval_interrupt, is_subagent_wait_interrupt
+    from Django_xm.apps.tools.base import is_approval_interrupt, is_background_wait_interrupt
 
     if isinstance(intr, Interrupt):
         interrupt_value = intr.value
@@ -70,18 +70,15 @@ async def handle_resume_interrupt(
         interrupt_value = intr
         interrupt_id = ""
 
-    # 业务等待挂起（spec D4）：wait_for_subagent 触发，
-    # 非审批 interrupt，不产出审批 UI。记录挂起信息后
-    # 退出流，由外层返回 suspended 结果（父协程退出）。
-    if is_subagent_wait_interrupt(interrupt_value):
-        _wait_ids = interrupt_value.get("subagent_thread_ids", []) or []
+    # 业务等待挂起：wait_for_subagent / wait_for_background_task 触发，
+    # 非审批 interrupt，不产出审批 UI。记录挂起信息后退出流，由外层返回 suspended 结果。
+    if is_background_wait_interrupt(interrupt_value):
+        _wait_ids = interrupt_value.get("task_ids", []) or []
         logger.info(
-            f"[OfficialDeepAgent] 业务等待挂起: "
-            f"subagents={_wait_ids}, "
-            f"interrupt_id={interrupt_id}"
+            f"[OfficialDeepAgent] 业务等待挂起: tasks={_wait_ids}, interrupt_id={interrupt_id}"
         )
         return {
-            "subagent_thread_ids": _wait_ids,
+            "task_ids": _wait_ids,
             "interrupt_id": interrupt_id,
         }
 

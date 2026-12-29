@@ -2,7 +2,8 @@
 
 替代 DeepAgents 阻塞 ``task`` 工具。``spawn_sub_agent`` 内部调用 ``SubAgentRuntime.spawn``：
 
-- 异步非阻塞：立即返回 ``SubAgentInstance``（thread_id + status），父 Agent 不等待结果。
+- 异步非阻塞：立即返回 ``SubAgentInstance``（thread_id + status）；父 Agent 可继续其他任务
+  或结束本轮，需要结果时调用 ``wait_for_subagent``，完成后由统一通知链路自动通知。
 - 工具集：继承父 agent 全部工具 + 注册表专用工具（按 tool_name 去重），
   spawn/wait 一并继承——支持嵌套子代理（深度上限 MAX_SUBAGENT_DEPTH=3，
   超限由 _resolve_depth 抛错作为工具错误返回，不会无限递归；
@@ -58,8 +59,11 @@ class SpawnSubAgentTool(BaseTool):
         default_factory=lambda: {"tier": "extended", "visibility": "selectable", "category": "agent"}
     )
     description: str = (
-        "派生一个子代理独立执行指定任务。子代理异步运行，本工具立即返回子代理 thread_id，"
-        "父代理不会等待其完成。适用：并行处理子任务、把独立工作委派给专门代理。"
+        "派生一个子代理独立执行指定任务。本工具立即返回子代理 thread_id（即后台 task_id），"
+        "父代理可继续其他任务或结束本轮；子代理完成后系统会自动通知你并继续处理。"
+        "如果下一步立即需要子代理结果，可随后调用 wait_for_subagent 挂起等待；"
+        "也可用 list_background_tasks / get_background_task_result / cancel_background_task 管理。"
+        "适用：并行处理子任务、把独立工作委派给专门代理。"
         "不适用：需要立即拿到结果的单步操作（应由父代理直接完成）。"
         "参数：agent_name-子代理名称（必填，简短标识，"
         "可用 web-researcher/doc-analyst/general-purpose 命中注册表角色），"
@@ -181,7 +185,8 @@ class SpawnSubAgentTool(BaseTool):
                 f"- 名称: {agent_name}\n"
                 f"- thread_id: {instance.thread_id}\n"
                 f"- 状态: {instance.status}\n\n"
-                "子代理独立异步运行，父代理无需等待；其思考/工具/审批将展示在子代理卡片中。"
+                "子代理独立异步运行；需要结果时调用 wait_for_subagent，"
+                "否则完成后系统会自动通知你。其思考/工具/审批将展示在子代理卡片中。"
             )
         except Exception as e:
             # 嵌套超限 / 参数非法等：作为 Tool 错误结果返回，不终止父 graph

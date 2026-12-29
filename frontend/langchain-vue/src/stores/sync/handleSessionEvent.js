@@ -61,7 +61,7 @@ export const createHandleSessionEvent = (ctx) => {
   const { handleApprovalEvent } = createHandleApprovalEvent({ sessionStore, approvalStore })
 
   // 子代理 / 关联研究状态事件处理器（由 subagentHandlers.js 工厂函数创建）
-  const { applySubagentContent, handleSubagentStatusChange, handleResearchStatusChange } = createSubagentHandlers({ sessionStore, researchStore })
+  const { applySubagentContent, handleSubagentStatusChange, handleBackgroundTaskUpdated, handleResearchStatusChange } = createSubagentHandlers({ sessionStore, researchStore })
 
   /**
    * 处理 session 通道事件（由 ChatView 等订阅方回调）
@@ -244,6 +244,10 @@ export const createHandleSessionEvent = (ctx) => {
       // 子代理状态变更（刷新子代理元数据，见 subagentHandlers）
       case EventType.SUBAGENT_STATUS_CHANGE:
         handleSubagentStatusChange(sessionId, payload)
+        break
+      // 后台命令任务状态变更（写入 message.backgroundTasks，见 subagentHandlers）
+      case EventType.BACKGROUND_TASK_UPDATED:
+        handleBackgroundTaskUpdated(sessionId, payload)
         break
       case 'messages_deleted':
         ctx.handleMessagesDeleted(sessionId, payload.deletedMessageIds || payload.ids || [])

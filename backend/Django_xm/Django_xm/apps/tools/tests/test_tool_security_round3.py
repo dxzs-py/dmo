@@ -520,7 +520,7 @@ class ToolRegistryConsistencyTests(SimpleTestCase):
         {"invoke_skill", "read_skill_resource", "knowledge_base", "knowledge_base_search"}
     )
     # 系统编排工具（非审批类 interrupt，显式豁免：SYSTEM_ORCHESTRATION_TOOLS）
-    ORCHESTRATION_EXEMPT: frozenset = frozenset({"wait_for_subagent"})
+    ORCHESTRATION_EXEMPT: frozenset = frozenset({"wait_for_subagent", "wait_for_background_task"})
 
     @classmethod
     def _collect(cls):
@@ -595,6 +595,7 @@ class ToolRegistryConsistencyTests(SimpleTestCase):
         self.assertIsInstance(resolve_tool_policy("shell_exec"), ShellExecApprovalPolicy)
         self.assertIsInstance(resolve_tool_policy("no-such-tool-xyz"), UnregisteredToolApprovalPolicy)
         self.assertIsNone(resolve_tool_policy("wait_for_subagent"))
+        self.assertIsNone(resolve_tool_policy("wait_for_background_task"))
 
 
 # ────────────────────────────────────────────────────────────────────────

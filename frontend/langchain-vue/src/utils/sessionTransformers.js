@@ -69,6 +69,7 @@ export const PRESERVE_KEY_MODES = Object.freeze({
   headers: 'subtree',
   env: 'subtree',
   subagent_contents: 'children',
+  background_tasks: 'children',
 })
 
 /** 父键名查找表（snake/camel 双形态），供两个方向的转换函数 O(1) 命中 */
@@ -255,7 +256,7 @@ function _mergeConsecutiveAssistantMessages(messages) {
         }
         // 合并其他字段（plan, reasoning 等）
         for (const field of ['researchTaskId', 'reasoning', 'suggestions', 'sources', 'plan',
-          'model', 'streamState', 'isStreaming', 'researchContext', 'subagentContents']) {
+          'model', 'streamState', 'isStreaming', 'researchContext', 'subagentContents', 'backgroundTasks']) {
           if (!merged[field] && nextMsg[field]) {
             merged[field] = nextMsg[field]
           }
@@ -379,6 +380,7 @@ export function transformBackendMessageToFrontend(msg) {
     // 顶层 subagent_contents 是后端持久化权威（persist_stream_result 维护），
     // versions 快照兜底（消息创建时初始快照）
     subagentContents: msgObj.subagentContents || activeVersion.subagentContents || {},
+    backgroundTasks: msgObj.backgroundTasks || {},
     approval: msgObj.approval || null,
     approvalState: msgObj.approval?.state
       || toolCalls.find(tc => tc.approval)?.approval?.state

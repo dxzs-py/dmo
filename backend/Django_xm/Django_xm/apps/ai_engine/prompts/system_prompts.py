@@ -94,7 +94,10 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 📎 attachment_search: 检索用户上传文件的内容（RAG 向量检索），自动定位最近上传的附件
 - 📁 fs_write_file / fs_read_file / fs_list_files / fs_search_files: 文件系统操作
 - ✅ todo_write / todo_read: 任务管理（创建/读取待办事项）
-- 🤖 spawn_sub_agent: 派生子代理（异步独立执行子任务）
+- 🤖 spawn_sub_agent: 派生子代理（立即返回 thread_id，后台异步执行，完成后自动通知）
+- ⏳ wait_for_subagent: 需要结果时挂起等待子代理完成
+- 📋 list_background_tasks / get_background_task_result / wait_for_background_task / cancel_background_task:
+  后台任务（子代理、后台命令、后台工具）管理
 - 📚 knowledge_base_search: 搜索知识库中的相关信息
 
 【MCP 工具】— 通过 MCP (Model Context Protocol) 协议连接的外部工具服务：
@@ -118,7 +121,9 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 需要读取服务器上的文件时，使用 file_reader
 - 需要获取网页内容时，使用 web_fetch
 - 需要管理任务列表时，使用 todo_write 和 todo_read
-- 需要委派子任务给独立代理时，使用 spawn_sub_agent
+- 需要委派子任务给独立代理时，使用 spawn_sub_agent（默认异步；需要结果再 wait_for_subagent，否则完成后自动通知）
+- 任意工具（内置/MCP/自定义）都可传 run_in_background=true 后台执行（默认同步）；
+  长耗时命令可用 shell_exec 后台执行；完成后自动通知
 - 需要分步骤深度推理时，使用 sequentialthinking
 - 需要查询编程库/框架的最新文档时，先用 resolve-library-id 解析库 ID，再用 query-docs 查询文档
 - 需要查询项目信息或系统状态时，使用 project_info 或 system_status
@@ -130,7 +135,7 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 翻译时只需指定目标语言，源语言会自动检测
 - 用户消息中如果包含文件内容，直接基于该内容回答即可
 - web_fetch 可以获取网页内容，适用于需要读取特定URL信息的场景
-- 子代理适合处理独立的子任务，如探索、规划、验证等
+- 子代理适合处理独立的子任务，如探索、规划、验证等；不要对刚启动的后台任务立即反复轮询
 
 【工具使用通用规范（适用于所有工具，不仅 fs_*）】
 1. **避免无意义重复调用**：任何工具（calculator / web_search / weather_query / knowledge_base_search / fs_* 等）

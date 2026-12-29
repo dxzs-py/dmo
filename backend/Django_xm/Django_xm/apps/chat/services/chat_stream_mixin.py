@@ -468,6 +468,9 @@ class AgentStreamMixin:
             ]
             config["configurable"]["user_id"] = self.user_id
             config["configurable"]["session_id"] = data.get("session_id")
+            config["configurable"]["assistant_message_id"] = str(
+                data.get("_assistant_message_id") or data.get("message_id") or ""
+            )
             config["configurable"]["model_name"] = data.get("model")
             config["configurable"]["store"] = data.get("store")
             # 深度思考开关（实际生效值，已含模型能力判定）
@@ -497,7 +500,7 @@ class AgentStreamMixin:
         # 业务等待挂起（wait_for_subagent，spec D4）：跳过 finalize（补全检查/
         # 建议生成等收尾动作仅属于真正结束的会话；挂起态由 SessionExecutor
         # 保留会话槽，恢复后继续使用）。
-        if data.get("_subagent_wait_suspend"):
+        if data.get("_background_wait_suspend"):
             logger.info(
                 f"[ChatExec] 业务等待挂起，跳过 finalize: session={data.get('session_id', '')}"
             )

@@ -12,20 +12,34 @@
       research_runner 写入，子代理由 langgraph_adapter._build_configurable 逐层覆盖）
 """
 
+from .background import (
+    BACKGROUND_TASK_TOOLS,
+    cancel_background_task,
+    ensure_background_task_tools,
+    get_background_task_result,
+    list_background_tasks,
+    wait_for_background_task,
+)
 from .spawn import spawn_sub_agent
 from .wait import wait_for_subagent
 
 
 def get_agent_tools():
     """返回 Agent Hub 注册到 tools 扩展注册表的工具列表。"""
-    return [spawn_sub_agent, wait_for_subagent]
+    return [spawn_sub_agent, wait_for_subagent, *BACKGROUND_TASK_TOOLS]
 
 
 AGENT_TOOLS = get_agent_tools()
 
 __all__ = [
     "AGENT_TOOLS",
+    "BACKGROUND_TASK_TOOLS",
+    "cancel_background_task",
+    "ensure_background_task_tools",
     "get_agent_tools",
+    "get_background_task_result",
+    "list_background_tasks",
     "spawn_sub_agent",
+    "wait_for_background_task",
     "wait_for_subagent",
 ]

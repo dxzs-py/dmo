@@ -23,8 +23,8 @@ django.setup()
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from Django_xm.apps.agent_hub.subagent_tools.wait import SUBAGENT_WAIT_TIMEOUT_FLAG
 from Django_xm.apps.ai_engine.models import SubAgentInstance, SubAgentStatus
+from Django_xm.apps.background_tasks.services.waits import BACKGROUND_WAIT_TIMEOUT_FLAG
 from Django_xm.tasks.subagent_wait_tasks import (
     _build_timeout_resume_payload,
     _is_wait_expired,
@@ -37,7 +37,7 @@ TIMEOUT_SECONDS = 7200
 
 
 def _wait_pending(deadline=None):
-    pending = {"interrupt_id": "wait-int-1", "_subagent_wait": True}
+    pending = {"interrupt_id": "wait-int-1", "_background_wait": True}
     if deadline is not None:
         pending["deadline"] = deadline
     return pending
@@ -97,7 +97,7 @@ class TestBuildTimeoutResumePayload(unittest.TestCase):
         now_ts = time.time()
         deadline = now_ts - 100
         payload = _build_timeout_resume_payload(_wait_pending(deadline), timezone.now(), now_ts, TIMEOUT_SECONDS)
-        self.assertTrue(payload[SUBAGENT_WAIT_TIMEOUT_FLAG])
+        self.assertTrue(payload[BACKGROUND_WAIT_TIMEOUT_FLAG])
         self.assertEqual(payload["deadline"], deadline)
         self.assertEqual(payload["waited_seconds"], TIMEOUT_SECONDS + 100)
 
@@ -105,7 +105,7 @@ class TestBuildTimeoutResumePayload(unittest.TestCase):
         now_ts = time.time()
         updated_at = timezone.now() - timedelta(seconds=300)
         payload = _build_timeout_resume_payload(_wait_pending(None), updated_at, now_ts, TIMEOUT_SECONDS)
-        self.assertTrue(payload[SUBAGENT_WAIT_TIMEOUT_FLAG])
+        self.assertTrue(payload[BACKGROUND_WAIT_TIMEOUT_FLAG])
         self.assertIsNone(payload["deadline"])
         self.assertAlmostEqual(payload["waited_seconds"], 300, delta=5)
 
@@ -131,7 +131,7 @@ class CleanupExpiredSubagentWaitsTests(TestCase):
         self.assertEqual(result["failed"], 0)
         runtime.resume.assert_awaited_once_with("sub_expired", mock.ANY)
         payload = runtime.resume.await_args.args[1]
-        self.assertTrue(payload[SUBAGENT_WAIT_TIMEOUT_FLAG])
+        self.assertTrue(payload[BACKGROUND_WAIT_TIMEOUT_FLAG])
         self.assertEqual(payload["deadline"], now_ts - 100)
 
     def test_not_expired_wait_untouched(self):
@@ -163,7 +163,7 @@ class CleanupExpiredSubagentWaitsTests(TestCase):
         self.assertEqual(result["expired_count"], 1)
         self.assertEqual(result["resumed"], 1)
         payload = runtime.resume.await_args.args[1]
-        self.assertTrue(payload[SUBAGENT_WAIT_TIMEOUT_FLAG])
+        self.assertTrue(payload[BACKGROUND_WAIT_TIMEOUT_FLAG])
         self.assertIsNone(payload["deadline"])
         # waited_seconds 基于伪造的挂起时刻
         self.assertGreaterEqual(payload["waited_seconds"], TIMEOUT_SECONDS)

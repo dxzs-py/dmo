@@ -165,6 +165,10 @@ DEFAULT_TIMEOUT = 60
 # 最大超时（秒）
 MAX_TIMEOUT = 300
 
+# 后台命令超时（秒）：默认 30 分钟，最大 2 小时（对齐主流后台命令时限）
+BACKGROUND_DEFAULT_TIMEOUT = 1800
+BACKGROUND_MAX_TIMEOUT = 7200
+
 # 交互式命令超时（秒）——这些命令启动后可能不会自动退出
 INTERACTIVE_COMMAND_TIMEOUT = 30
 
@@ -1150,8 +1154,21 @@ class ShellExecInput(BaseModel):
     """Shell 命令执行工具输入"""
 
     command: str = Field(description="要执行的 Shell 命令")
-    timeout: int = Field(default=DEFAULT_TIMEOUT, description=f"命令执行超时时间（秒），最大 {MAX_TIMEOUT} 秒")
+    timeout: int | None = Field(
+        default=None,
+        description=(
+            f"命令执行超时时间（秒）。同步默认 {DEFAULT_TIMEOUT} 秒、最大 {MAX_TIMEOUT} 秒；"
+            f"后台默认 {BACKGROUND_DEFAULT_TIMEOUT} 秒、最大 {BACKGROUND_MAX_TIMEOUT} 秒"
+        ),
+    )
     working_dir: str = Field(default="", description="命令执行的工作目录，为空则使用当前目录")
+    run_in_background: bool = Field(
+        default=False,
+        description=(
+            "是否后台执行。长耗时命令设为 true 会立即返回 task_id 并继续运行，"
+            "完成后自动通知；可用 get_background_task_result/wait_for_background_task/cancel_background_task 管理"
+        ),
+    )
 
 
 class ShellExecTool(AsyncToolMixin, BaseTool):
@@ -1177,7 +1194,10 @@ class ShellExecTool(AsyncToolMixin, BaseTool):
         "适用场景：需要运行命令行工具（如 pandoc 只读转换、python manage.py 安全子命令等）、"
         "查看系统信息、执行自动化任务。"
         "不适用：文件读写（应使用 fs_read_file/fs_write_file）、网络搜索（应使用 web_search）。"
-        "参数：command-要执行的命令（必填），timeout-超时秒数（默认60），working_dir-工作目录（默认当前目录）。"
+        "参数：command-要执行的命令（必填），timeout-超时秒数（同步默认60/最大300，后台默认1800/最大7200），"
+        "working_dir-工作目录（默认当前目录），run_in_background-是否后台执行（默认false）。"
+        "后台执行：run_in_background=true 时立即返回 task_id，命令继续运行，完成后系统自动通知；"
+        "也可用 get_background_task_result 查询、wait_for_background_task 等待、cancel_background_task 取消。"
         "安全策略：白名单命令（pandoc stdout 只读转换、git status、"
         "python manage.py help/check/showmigrations/test/migrate --check 等安全子命令）直接执行；"
         "cat/type/ls/dir/head/tail/wc/find 等文件读取命令仅放行允许目录内的路径参数"
@@ -1196,12 +1216,43 @@ class ShellExecTool(AsyncToolMixin, BaseTool):
     )
     args_schema: type[BaseModel] = ShellExecInput
 
+    async def _arun(
+        self,
+        command: str,
+        timeout: int | None = None,
+        working_dir: str = "",
+        run_in_background: bool = False,
+        config: RunnableConfig = None,
+    ) -> str:
+        """异步入口：后台任务经 sync_to_async 在线程池启动（ORM 同步上下文安全）。"""
+        if run_in_background:
+            from asgiref.sync import sync_to_async
+
+            return await sync_to_async(self._run, thread_sensitive=False)(
+                command=command,
+                timeout=timeout,
+                working_dir=working_dir,
+                run_in_background=True,
+                config=config,
+            )
+        import asyncio
+
+        return await asyncio.to_thread(
+            self._run,
+            command=command,
+            timeout=timeout,
+            working_dir=working_dir,
+            run_in_background=False,
+            config=config,
+        )
+
     def _run(
         self,
         command: str,
-        timeout: int = DEFAULT_TIMEOUT,
+        timeout: int | None = None,
         working_dir: str = "",
-        config: RunnableConfig | None = None,
+        run_in_background: bool = False,
+        config: RunnableConfig = None,
     ) -> str:
         """执行 Shell 命令
 
@@ -1239,16 +1290,59 @@ class ShellExecTool(AsyncToolMixin, BaseTool):
                 metadata={"command": command, "blocked": True, "reason": blocked_reason},
             ).to_tool_message()
 
-        # 执行命令（审批已由 ApprovalMiddleware 统一处理）
-        logger.info(f"shell_exec: 执行命令: {command[:100]}")
         # 任务级沙箱开关与 thread_id 从工具调用上下文（config.configurable）读取：
         # 与 execute_research_async 注入 configurable 同源，默认关闭（本机执行，行为不变）
         configurable = ((config or {}).get("configurable") or {}) if config else {}
         enable_sandbox = bool(configurable.get("enable_sandbox", False))
         thread_id = str(configurable.get("thread_id", "") or "")
+
+        if run_in_background:
+            from Django_xm.apps.background_tasks.services.command_runner import start_shell_task
+
+            bg_timeout = timeout if timeout is not None else BACKGROUND_DEFAULT_TIMEOUT
+            bg_timeout = max(1, min(int(bg_timeout), BACKGROUND_MAX_TIMEOUT))
+            try:
+                info = start_shell_task(
+                    command,
+                    timeout=bg_timeout,
+                    working_dir=working_dir,
+                    configurable=configurable,
+                )
+            except Exception as exc:
+                logger.exception("shell_exec: 启动后台命令失败")
+                return StandardToolResult(
+                    content=f"后台命令启动失败: {type(exc).__name__}: {exc}",
+                    status=ToolStatus.ERROR,
+                    source="shell_exec",
+                    metadata={"command": command, "background_error": str(exc)},
+                ).to_tool_message()
+            return StandardToolResult(
+                content=(
+                    "后台命令已启动\n"
+                    f"- task_id: {info['task_id']}\n"
+                    f"- 状态: {info['status']}\n"
+                    f"- 输出文件: {info['output_path']}\n"
+                    f"- 沙箱: {info['sandbox']}\n\n"
+                    "命令在后台继续运行，完成后系统会自动通知你；"
+                    "需要立即等待结果可调用 wait_for_background_task，"
+                    "查询状态用 get_background_task_result，取消用 cancel_background_task。"
+                ),
+                status=ToolStatus.SUCCESS,
+                source="shell_exec",
+                metadata={
+                    "command": command,
+                    "background": True,
+                    "task_id": info["task_id"],
+                    "output_path": info["output_path"],
+                },
+            ).to_tool_message()
+
+        # 执行命令（审批已由 ApprovalMiddleware 统一处理）
+        logger.info(f"shell_exec: 执行命令: {command[:100]}")
+        effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
         result = _execute_command(
             command,
-            timeout,
+            effective_timeout,
             working_dir,
             enable_sandbox=enable_sandbox,
             thread_id=thread_id,

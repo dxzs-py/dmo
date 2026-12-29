@@ -205,16 +205,16 @@ class ResumeProtocolTests(unittest.TestCase):
         self.assertIsNone(info)
         self.assertEqual(resume_values, {"int-1": {"tc-1": False}})
 
-    def test_subagent_wait_interrupt_returns_suspend_info(self):
+    def test_background_wait_interrupt_returns_suspend_info(self):
         intr = {
-            "value": {"_subagent_wait": True, "subagent_thread_ids": ["sub-1", "sub-2"]},
+            "value": {"_background_wait": True, "task_ids": ["sub-1", "sub-2"]},
             "id": "w-1",
         }
         resume_values: dict = {}
         info = asyncio.run(
             handle_resume_interrupt(intr, on_interrupt=None, timeout_mgr=_FakeTimeoutMgr(), resume_values=resume_values)
         )
-        self.assertEqual(info, {"subagent_thread_ids": ["sub-1", "sub-2"], "interrupt_id": "w-1"})
+        self.assertEqual(info, {"task_ids": ["sub-1", "sub-2"], "interrupt_id": "w-1"})
         self.assertEqual(resume_values, {})
 
     def test_unparseable_approval_interrupt_skipped(self):

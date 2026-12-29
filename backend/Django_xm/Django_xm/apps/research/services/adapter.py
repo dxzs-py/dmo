@@ -551,7 +551,7 @@ class OfficialDeepAgentAdapter:
                     logger.warning(f"[OfficialDeepAgent] 预热 seen_tool_call_ids 失败(非致命): {e}")
             # 在循环外定义，避免 loop_fn 闭包捕获每次迭代的重新赋值（B023）
             all_resume_values: dict = {}
-            # 业务等待挂起（spec D4）：loop_fn 检测到 _subagent_wait interrupt 时写入，
+            # 业务等待挂起：loop_fn 检测到 _background_wait interrupt 时写入，
             # 外层循环据此返回 suspended 结果（不 finalize、不 Command(resume)）。
             subagent_wait_suspend: dict | None = None
 
@@ -721,7 +721,7 @@ class OfficialDeepAgentAdapter:
                     return {
                         "success": False,
                         "suspended": True,
-                        "subagent_thread_ids": subagent_wait_suspend["subagent_thread_ids"],
+                        "task_ids": subagent_wait_suspend["task_ids"],
                         "interrupt_id": subagent_wait_suspend["interrupt_id"],
                     }
 

@@ -54,6 +54,18 @@ async def lifespan(app: FastAPI):
     await sync_to_async(warmup_cache)()
     await sync_to_async(warmup_system_config_cache)()
 
+    # 服务重启清理：上次进程遗留的后台命令任务标记 failed 并通知
+    from Django_xm.apps.background_tasks.services.command_runner import (
+        reconcile_orphaned_tasks_sync,
+    )
+
+    try:
+        orphaned = await sync_to_async(reconcile_orphaned_tasks_sync, thread_sensitive=False)()
+        if orphaned:
+            logger.warning(f"[FastAPI] 已清理重启遗留后台任务: count={orphaned}")
+    except Exception:
+        logger.exception("[FastAPI] 清理遗留后台任务失败（非致命）")
+
     # 跨进程一致性自检：把 SECRET_KEY 指纹写进 fastapi.log，
     # 与 django.log 的 [Startup] role=web 指纹对比，不一致即配置漂移
     from Django_xm.common.startup_checks import log_startup_identity

@@ -17,6 +17,7 @@ from asgiref.sync import sync_to_async
 from Django_xm.common.signal_bus import (
     SESSION_TYPE_CHAT,
     SIGNAL_APPROVAL,
+    SIGNAL_NOTIFY,
     SIGNAL_PREFIX,
     SIGNAL_START,
     SIGNAL_STOP,
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 # 不属于跨进程信令，收到会导致 "未知信令类型: kind=result" 告警）
 SIGNAL_PATTERNS = [
     f"{SIGNAL_PREFIX}:{kind}:*"
-    for kind in (SIGNAL_START, SIGNAL_APPROVAL, SIGNAL_STOP)
+    for kind in (SIGNAL_START, SIGNAL_APPROVAL, SIGNAL_STOP, SIGNAL_NOTIFY)
 ]
 
 # 默认最大并发会话数
@@ -74,6 +75,10 @@ class SessionManager:
         self._recovery_sweep_task: asyncio.Task | None = None
         # 后台任务引用集合（信令触发的恢复协程），防止被 GC 回收
         self._background_tasks: set[asyncio.Task] = set()
+        # 正在准备自动续跑 turn 的会话集合（防并发重复创建通知消息）
+        self._dispatching_sessions: set[str] = set()
+        # 用户已主动停止的会话：期间到达的后台通知不再自动续跑（新用户 turn 启动时清除）
+        self._stopped_sessions: set[str] = set()
         # 停机标记（REL-03）：置位后订阅循环不再重连，直接退出
         self._shutting_down: bool = False
         # 重连退避参数（实例属性便于测试注入更小值）
@@ -112,6 +117,10 @@ class SessionManager:
         )
         logger.info(f"[SessionManager] 信令订阅启动: patterns={SIGNAL_PATTERNS}")
         await self.recover_unfinished()
+        try:
+            await self._dispatch_pending_notifications()
+        except Exception:
+            logger.exception("[SessionManager] 启动时派发待投递通知失败（非致命）")
         self._recovery_sweep_task = asyncio.create_task(
             self._recovery_sweep_loop(), name="recovery-sweep"
         )
@@ -197,6 +206,8 @@ class SessionManager:
         if thread_id in self._sessions:
             logger.info(f"[SessionManager] 会话已存在，忽略重复启动: thread_id={thread_id}")
             return
+        # 新用户 turn 启动：清除停止抑制标记（允许后续后台任务完成通知正常续跑）
+        self._stopped_sessions.discard(thread_id)
         if len(self._sessions) >= self.max_concurrency:
             logger.warning(
                 f"[SessionManager] 超过最大并发会话数({self.max_concurrency})，拒绝启动: thread_id={thread_id}"
@@ -285,6 +296,18 @@ class SessionManager:
         """终止指定会话（C1/P2-1：信令分发入口，含 research 无执行器 DB 兜底）。"""
         executor = self._sessions.get(thread_id)
         if executor:
+            if getattr(executor, "session_type", "") == SESSION_TYPE_CHAT:
+                self._stopped_sessions.add(thread_id)
+                try:
+                    from Django_xm.apps.background_tasks.services.notifications import (
+                        mark_session_notifications_skipped_sync,
+                    )
+
+                    await sync_to_async(mark_session_notifications_skipped_sync, thread_sensitive=False)(thread_id)
+                except Exception:
+                    logger.warning(
+                        f"[SessionManager] 停止会话时跳过待投递通知失败（非致命）: thread_id={thread_id}"
+                    )
             executor.stop()
             logger.info(f"[SessionManager] 已终止会话: thread_id={thread_id}")
             return
@@ -580,8 +603,127 @@ class SessionManager:
             # C1：await 保证同一订阅循环内 stop（DB 兜底）先于后续 start 处理，
             # 消除「取消信令 → 迟到 start 信令」乱序复活窗口
             await self.stop_session(thread_id)
+        elif kind == SIGNAL_NOTIFY:
+            await self._handle_notification_signal(thread_id)
         else:
             logger.warning(f"[SessionManager] 未知信令类型: kind={kind}")
+
+    # ------------------------------------------------------------------
+    # 后台任务完成通知 → 空闲 chat 会话自动续跑 turn
+    # ------------------------------------------------------------------
+    def schedule_notification_check(self, session_id: str) -> None:
+        """执行器结束后触发：检查该会话是否有待投递通知并启动自动续跑 turn。"""
+        if not session_id:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            self._handle_notification_signal(session_id),
+            name=f"notification-dispatch-{session_id}",
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _handle_notification_signal(self, session_id: str) -> None:
+        if not session_id:
+            return
+        if session_id in self._sessions:
+            # 会话运行中/挂起中：运行中由 BackgroundNotificationMiddleware 在下次
+            # 模型调用前注入；挂起中待恢复后注入；本轮结束由 schedule_notification_check 兜底。
+            return
+        if session_id in self._stopped_sessions:
+            try:
+                from Django_xm.apps.background_tasks.services.notifications import (
+                    mark_session_notifications_skipped_sync,
+                )
+
+                await sync_to_async(mark_session_notifications_skipped_sync, thread_sensitive=False)(session_id)
+            except Exception:
+                logger.warning(
+                    f"[SessionManager] 已停止会话跳过通知失败（非致命）: session={session_id}", exc_info=True
+                )
+            return
+        await self._start_automated_chat_turn(session_id)
+
+    async def _start_automated_chat_turn(self, session_id: str) -> None:
+        if (
+            session_id in self._sessions
+            or session_id in self._dispatching_sessions
+            or session_id in self._stopped_sessions
+        ):
+            return
+        self._dispatching_sessions.add(session_id)
+        prepared: dict | None = None
+        try:
+            from Django_xm.apps.chat.services.automated_turn import (
+                cleanup_failed_automated_turn_sync,
+                prepare_automated_turn_sync,
+            )
+
+            prepared = await sync_to_async(prepare_automated_turn_sync, thread_sensitive=False)(session_id)
+            if prepared is None:
+                return
+            from Django_xm.common.event_schema import EventType
+            from Django_xm.common.realtime_events import publish_event
+
+            for item in prepared["messages"]:
+                try:
+                    await publish_event(
+                        EventType.MESSAGE_ADDED,
+                        {
+                            "session_id": session_id,
+                            "message_id": item["message_id"],
+                            "message": item["message"],
+                        },
+                        session_id=session_id,
+                    )
+                except Exception:
+                    logger.warning(
+                        f"[SessionManager] 自动续跑消息广播失败（继续启动）: session={session_id}, "
+                        f"msg={item['message_id']}",
+                        exc_info=True,
+                    )
+            await self.start_session(prepared["start_payload"])
+            if session_id not in self._sessions:
+                logger.warning(f"[SessionManager] 自动续跑会话启动失败（可能并发超限）: session={session_id}")
+                await sync_to_async(cleanup_failed_automated_turn_sync, thread_sensitive=False)(
+                    prepared["notification_ids"], prepared["message_ids"]
+                )
+                prepared = None
+                return
+            logger.info(
+                f"[SessionManager] 后台通知自动续跑已启动: session={session_id}, "
+                f"notifications={prepared['notification_ids']}"
+            )
+        except Exception:
+            logger.exception(f"[SessionManager] 自动续跑 turn 启动失败: session={session_id}")
+            if prepared is not None:
+                try:
+                    await sync_to_async(cleanup_failed_automated_turn_sync, thread_sensitive=False)(
+                        prepared["notification_ids"], prepared["message_ids"]
+                    )
+                except Exception:
+                    logger.warning("[SessionManager] 清理失败自动续跑 turn 异常", exc_info=True)
+        finally:
+            self._dispatching_sessions.discard(session_id)
+
+    async def _dispatch_pending_notifications(self) -> None:
+        """周期扫描兜底：待投递根会话通知（信令丢失/服务重启窗口）触发自动续跑。"""
+        try:
+            from Django_xm.apps.background_tasks.services.notifications import (
+                list_pending_root_session_ids,
+            )
+
+            session_ids = await list_pending_root_session_ids()
+        except Exception:
+            logger.exception("[SessionManager] 扫描待投递通知失败")
+            return
+        for session_id in session_ids:
+            if session_id in self._sessions:
+                continue
+            await self._handle_notification_signal(session_id)
 
     # ------------------------------------------------------------------
     # 启动恢复
@@ -805,6 +947,12 @@ class SessionManager:
                 raise
             except Exception:
                 logger.exception("[SessionManager] 周期自愈扫描失败")
+            try:
+                await self._dispatch_pending_notifications()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("[SessionManager] 周期通知扫描失败")
             self._enforce_suspended_watchdog()
 
     def _enforce_suspended_watchdog(self) -> None:

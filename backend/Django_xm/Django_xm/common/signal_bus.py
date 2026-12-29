@@ -7,6 +7,7 @@
 - ``start``: 创建/续研会话（Django → 执行服务）
 - ``approval``: 审批决策 确认/拒绝/超时（Django → 执行服务）
 - ``stop``: 终止会话（Django → 执行服务）
+- ``notify``: 后台任务完成通知（唤醒空闲 chat 会话自动续跑）
 
 ``session_type``（信令 payload 字段）区分会话类型：
 - ``chat``: 聊天 agent 会话（thread_id = chat session_id）
@@ -28,6 +29,7 @@ SIGNAL_PREFIX = "agent"
 SIGNAL_START = "start"
 SIGNAL_APPROVAL = "approval"
 SIGNAL_STOP = "stop"
+SIGNAL_NOTIFY = "notify"
 
 SESSION_TYPE_CHAT = "chat"
 SESSION_TYPE_RESEARCH = "research"

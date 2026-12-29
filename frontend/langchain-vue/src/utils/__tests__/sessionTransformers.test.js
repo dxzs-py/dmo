@@ -183,6 +183,14 @@ describe('preserveKeys 键名豁免（C5：用户自由字典 / 协议标识符�
     expect(snake.subagent_contents.subagent_abc).toStrictEqual({ reasoning_content: 'r', agent_name: 'planner' })
   })
 
+  it('background_tasks 为 children 模式：task_id 键保留（bg_ 前缀不被转驼峰），内部字段正常转换', () => {
+    const input = { background_tasks: { bg_abc123: { task_id: 'bg_abc123', output_preview: 'ok' } } }
+    const camel = toCamelCase(input)
+    expect(camel.backgroundTasks.bg_abc123).toStrictEqual({ taskId: 'bg_abc123', outputPreview: 'ok' })
+    const snake = toSnakeCase(camel)
+    expect(snake.background_tasks.bg_abc123).toStrictEqual({ task_id: 'bg_abc123', output_preview: 'ok' })
+  })
+
   it('豁免不外溢：headers_info 等普通键名照常转换', () => {
     const out = toCamelCase({ headers_info: { user_name: 'a' }, auth_token: 't', environment: { db_host: 'x' } })
     expect(out.headersInfo).toStrictEqual({ userName: 'a' })

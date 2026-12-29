@@ -471,6 +471,17 @@ class ReadOnlyApprovalPolicy(ApprovalPolicy):
         return RiskLevel.SAFE
 
 
+class BackgroundTaskControlApprovalPolicy(ApprovalPolicy):
+    """后台任务管理工具策略（list/get/cancel）：系统级管理操作，SAFE 自动通过仅审计。"""
+
+    def __init__(self, tool_name: str):
+        super().__init__()
+        self.tool_name = tool_name
+
+    def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
+        return RiskLevel.SAFE
+
+
 class UnregisteredToolApprovalPolicy(ApprovalPolicy):
     """未注册工具的 fail-closed 兜底策略（默认 CONTROLLED，需审批）。
 

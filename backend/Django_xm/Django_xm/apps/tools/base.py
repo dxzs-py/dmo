@@ -101,16 +101,16 @@ def is_approval_interrupt(value: Any) -> bool:
     return isinstance(value, dict) and value.get("_approval") is True
 
 
-def is_subagent_wait_interrupt(value: Any) -> bool:
-    """判断 interrupt 值是否为子代理业务等待类型（非审批，仅流程暂停）。
+def is_background_wait_interrupt(value: Any) -> bool:
+    """判断 interrupt 值是否为后台任务业务等待类型（非审批，仅流程暂停）。
 
-    ``wait_for_subagent`` 工具的 interrupt 值格式为：
-        {"_subagent_wait": True, "subagent_thread_ids": [...]}
+    统一等待工具（wait_for_subagent / wait_for_background_task）的 interrupt 格式：
+        {"_background_wait": True, "task_ids": [...], "deadline": ...}
 
-    与审批中断完全隔离：不产出审批 UI，仅由调度器在全部子代理终态时
+    与审批中断完全隔离：不产出审批 UI，仅由调度器在全部任务终态时
     以 Command(resume) 唤醒父 Graph（批量 fan-out/fan-in）。
     """
-    return isinstance(value, dict) and value.get("_subagent_wait") is True
+    return isinstance(value, dict) and value.get("_background_wait") is True
 
 
 # 工具元数据默认规则（替代原 chat_service.py 中硬编码的 weather_tools / raw_content_tools / knowledge_base_ 前缀）

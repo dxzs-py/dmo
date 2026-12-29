@@ -260,6 +260,7 @@ export function createEmptyAssistantMessage(overrides = {}) {
     content: '',
     sources: [],
     toolCalls: [],
+    backgroundTasks: {},
     reasoning: null,
     suggestions: null,
     context: null,

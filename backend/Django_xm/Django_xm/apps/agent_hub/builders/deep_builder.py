@@ -280,12 +280,22 @@ class DeepAgentBuilder:
 
         ensure_approval_middleware(middleware_stack)
 
+        from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
+
+        if not any(isinstance(m, BackgroundNotificationMiddleware) for m in middleware_stack):
+            middleware_stack.append(BackgroundNotificationMiddleware())
+
         # 子代理不再内联到 deepagents graph（废弃阻塞 task 工具），
         # 统一通过 spawn_sub_agent 工具经 SubAgentRuntime 派生（独立 thread + checkpoint）。
         # retriever_tool 保留在主 agent 工具集，供 spawn_sub_agent 派生 doc-analyst 时
         # 由注册表从主 agent 工具中识别。
         # 注入后 fail-fast 断言 spawn/wait 必在工具集内（spec D3），缺失即构建失败。
         tools = self._inject_and_assert_subagent_tools(tools)
+        from Django_xm.apps.agent_hub.subagent_tools.background import ensure_background_task_tools
+        from Django_xm.apps.background_tasks.tool_wrapper import wrap_background_capable_tools
+
+        tools = ensure_background_task_tools(tools)
+        tools = wrap_background_capable_tools(tools)
         return middleware_stack, tools
 
     def _resolve_deep_runtime(self, config) -> tuple[str, str | None, Any]:

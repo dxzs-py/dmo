@@ -144,7 +144,7 @@ async def run_chat_session(executor, params: dict) -> None:
             should_stop=executor.check_stop_requested,
         )
         if wait_suspend:
-            # 业务等待挂起（wait_for_subagent，spec D4）：注册父 awaiter、置挂起态
+            # 业务等待挂起（wait_for_subagent / wait_for_background_task）：注册父 awaiter、置挂起态
             # 后退出本协程（不 finalize、不释放 checkpointer）——子代理终态时由
             # 生命周期管理器唤醒，以 Command(resume) 新建协程续跑（与 research 同构）。
             # 挂起前先落库已执行工具结果（与审批挂起 _interrupt_handler 一致），
