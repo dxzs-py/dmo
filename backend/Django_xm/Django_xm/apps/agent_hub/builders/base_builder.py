@@ -29,11 +29,19 @@ class BaseAgentBuilder:
         # 模型已由 AgentFactory 统一解析并写入 config.model
         model = config.model
         tools = await resolve_tools(config)
-        from Django_xm.apps.agent_hub.subagent_tools.background import ensure_background_task_tools
-        from Django_xm.apps.background_tasks.tool_wrapper import wrap_background_capable_tools
+        enable_background_tasks = bool(getattr(config, "enable_background_tasks", True))
+        from Django_xm.apps.agent_hub.subagent_tools.background import (
+            ensure_background_task_tools,
+            strip_background_task_tools,
+        )
 
-        tools = ensure_background_task_tools(tools)
-        tools = wrap_background_capable_tools(tools)
+        if enable_background_tasks:
+            from Django_xm.apps.background_tasks.tool_wrapper import wrap_background_capable_tools
+
+            tools = ensure_background_task_tools(tools)
+            tools = wrap_background_capable_tools(tools)
+        else:
+            tools = strip_background_task_tools(tools)
         middleware_stack = build_middleware(config)
 
         # Skill paths 条件激活（B4，仅 chat/主 agent；子代理无需重复匹配）
@@ -64,12 +72,13 @@ class BaseAgentBuilder:
 
         ensure_approval_middleware(middleware_stack)
 
-        # 后台任务完成通知注入（主代理/子代理通用）：每次模型调用前领取当前线程
-        # 待投递通知并注入 state，运行中的 agent 可在下一步感知子代理/后台命令结果。
-        from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
+        # 后台任务完成通知注入（仅启用 agent 级后台的执行域）：
+        # 深度研究域关闭后台能力，不注入该中间件，避免 chat 通知语义渗入研究子代理。
+        if enable_background_tasks:
+            from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
 
-        if not any(isinstance(m, BackgroundNotificationMiddleware) for m in middleware_stack):
-            middleware_stack.append(BackgroundNotificationMiddleware())
+            if not any(isinstance(m, BackgroundNotificationMiddleware) for m in middleware_stack):
+                middleware_stack.append(BackgroundNotificationMiddleware())
 
         # 子 agent 官方支持中间件（与 deep_builder 子 agent 栈统一，
         # 主/子判定 spec D1：configurable.subagent_thread_id 非空 ⇔ 子代理）：
@@ -170,7 +179,10 @@ class BaseAgentBuilder:
         try:
             from Django_xm.apps.ai_engine.prompts.system_prompts import get_system_prompt
 
-            return get_system_prompt(mode=prompt_mode)
+            return get_system_prompt(
+                mode=prompt_mode,
+                enable_background_tasks=bool(getattr(config, "enable_background_tasks", True)),
+            )
         except Exception:
             logger.exception("系统提示词构建完全失败，使用最小回退提示词")
             return "You are a helpful assistant."

@@ -194,6 +194,7 @@ class SubAgentRuntime:
             "provider_id": getattr(agent_config, "provider_id", None),
             "user_id": getattr(agent_config, "user_id", None),
             "session_id": getattr(agent_config, "session_id", None),
+            "enable_background_tasks": bool(getattr(agent_config, "enable_background_tasks", True)),
             "tool_names": [getattr(t, "name", "") for t in (getattr(agent_config, "tools", None) or [])],
             "risk_ceiling": await self._resolve_risk_ceiling(agent_name),
             # 关联消息：spawn 工具的父 configurable 携带 assistant_message_id，

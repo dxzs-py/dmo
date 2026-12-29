@@ -157,6 +157,9 @@ async def execute_research_async(
                 "tool_names": list(parent_tool_names or []),
                 "user_id": user_id,
                 "session_id": thread_id,
+                # 深度研究为同步 fan-out/fan-in 编排域：禁用 agent 级后台任务，
+                # 子代理经 spawn 继承该配置。
+                "enable_background_tasks": False,
                 # 任务级沙箱开关：shell 工具经 config.configurable 读取后路由 HIGH 级命令
                 "enable_sandbox": bool(enable_sandbox),
             }

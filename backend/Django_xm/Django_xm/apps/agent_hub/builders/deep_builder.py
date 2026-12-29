@@ -254,6 +254,11 @@ class DeepAgentBuilder:
                 f"已过滤 {filtered_count} 个冗余文件系统工具 "
                 f"(fs_write_file/fs_read_file 等)，deepagents 内置工具已覆盖文件操作"
             )
+        # 深度研究不使用 agent 级后台任务：过滤后台管理工具，避免 core 工具
+        # 自动注入把 chat 的后台语义带进研究主图。
+        from Django_xm.apps.agent_hub.subagent_tools.background import strip_background_task_tools
+
+        tools = strip_background_task_tools(tools)
         return model, tools
 
     def _build_deep_middleware(self, config, tools: list[BaseTool]) -> tuple[list[Any], list[BaseTool]]:
@@ -280,22 +285,13 @@ class DeepAgentBuilder:
 
         ensure_approval_middleware(middleware_stack)
 
-        from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
-
-        if not any(isinstance(m, BackgroundNotificationMiddleware) for m in middleware_stack):
-            middleware_stack.append(BackgroundNotificationMiddleware())
-
         # 子代理不再内联到 deepagents graph（废弃阻塞 task 工具），
         # 统一通过 spawn_sub_agent 工具经 SubAgentRuntime 派生（独立 thread + checkpoint）。
         # retriever_tool 保留在主 agent 工具集，供 spawn_sub_agent 派生 doc-analyst 时
         # 由注册表从主 agent 工具中识别。
         # 注入后 fail-fast 断言 spawn/wait 必在工具集内（spec D3），缺失即构建失败。
+        # 深度研究保留同步 fan-out/fan-in 语义，不注入 chat 的后台任务包装与通知中间件。
         tools = self._inject_and_assert_subagent_tools(tools)
-        from Django_xm.apps.agent_hub.subagent_tools.background import ensure_background_task_tools
-        from Django_xm.apps.background_tasks.tool_wrapper import wrap_background_capable_tools
-
-        tools = ensure_background_task_tools(tools)
-        tools = wrap_background_capable_tools(tools)
         return middleware_stack, tools
 
     def _resolve_deep_runtime(self, config) -> tuple[str, str | None, Any]:

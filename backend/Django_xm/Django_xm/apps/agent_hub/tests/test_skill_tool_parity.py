@@ -95,3 +95,41 @@ class SkillToolAssemblyTests(TestCase):
                 )
             )
         mcp.assert_awaited_once()
+
+    def test_deep_builder_filters_background_tools_and_middleware(self):
+        """深度研究主图不装配 chat 后台工具与通知中间件，仍保留 spawn/wait。"""
+        import asyncio
+
+        from langchain_core.tools import tool
+
+        from Django_xm.apps.agent_hub.config import AgentConfig, AgentType
+        from Django_xm.apps.agent_hub.subagent_tools.background import list_background_tasks
+        from Django_xm.apps.background_tasks.middleware import BackgroundNotificationMiddleware
+
+        @tool
+        def echo_tool(text: str) -> str:
+            """回显工具"""
+            return text
+
+        config = AgentConfig(
+            agent_type=AgentType.DEEP_RESEARCH,
+            model_name="gpt-4o",
+            user_id=1,
+            session_id="research-main",
+        )
+        with mock.patch(
+            "Django_xm.apps.agent_hub.tool_resolver.resolve_tools",
+            new=mock.AsyncMock(return_value=[echo_tool, list_background_tasks]),
+        ):
+            _model, tools = asyncio.run(DeepAgentBuilder()._resolve_deep_tools(config))
+        names = {t.name for t in tools}
+        self.assertIn("echo_tool", names)
+        self.assertNotIn("list_background_tasks", names)
+
+        stack, middleware_tools = DeepAgentBuilder()._build_deep_middleware(config, tools)
+        self.assertFalse(any(isinstance(m, BackgroundNotificationMiddleware) for m in stack))
+        tool_names = {t.name for t in middleware_tools}
+        self.assertIn("spawn_sub_agent", tool_names)
+        self.assertIn("wait_for_subagent", tool_names)
+        self.assertNotIn("list_background_tasks", tool_names)
+        self.assertNotIn("wait_for_background_task", tool_names)

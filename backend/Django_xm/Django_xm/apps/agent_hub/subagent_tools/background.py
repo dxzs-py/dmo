@@ -282,6 +282,13 @@ BACKGROUND_TASK_TOOLS = [
     cancel_background_task,
 ]
 
+BACKGROUND_TASK_TOOL_NAMES = frozenset(tool.name for tool in BACKGROUND_TASK_TOOLS)
+
+
+def strip_background_task_tools(tools: list) -> list:
+    """过滤后台任务管理工具（深度研究等禁用 agent 级后台的执行域使用）。"""
+    return [tool for tool in tools if getattr(tool, "name", "") not in BACKGROUND_TASK_TOOL_NAMES]
+
 
 def ensure_background_task_tools(tools: list) -> list:
     """工具集非空时补齐后台任务管理工具（任意工具均可后台执行）。

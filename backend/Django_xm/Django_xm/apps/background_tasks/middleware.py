@@ -1,8 +1,9 @@
-"""后台任务通知注入中间件（主代理 / 子代理 / 深度研究通用）。
+"""后台任务通知注入中间件（chat 代理模式使用）。
 
 在每次模型调用前（before_model）领取当前代理线程的待投递通知并注入 state，
 使运行中的 agent 无需等待本轮结束即可感知后台任务/子代理完成结果。
 空闲根会话的通知自动续跑由 SessionManager + chat automated turn 负责。
+深度研究域不启用 agent 级后台任务，不注入本中间件。
 """
 
 from __future__ import annotations

@@ -150,6 +150,56 @@ class SpawnConfigIsolationTests(SimpleTestCase):
         self.assertFalse(hasattr(spawn_sub_agent, "parent_configurable"))
         self.assertFalse(hasattr(type(spawn_sub_agent), "_capture_configurable"))
 
+    def _spawn_with_captured_config(self, configurable_extra: dict):
+        captured: dict = {}
+
+        def fake_config(**kwargs):
+            captured.update(kwargs)
+            return MagicMock()
+
+        cfg = _make_config(user_id=1, session_id="sess-domain", **configurable_extra)
+        with (
+            patch(f"{_RUNTIME_MODULE}.get_subagent_runtime", return_value=self.fake_runtime),
+            patch(f"{_REGISTRY_MODULE}.get_subagent_spec", return_value=None),
+            patch(
+                f"{_TOOLS_MODULE}.get_tools_for_request_async",
+                new=AsyncMock(
+                    return_value=[
+                        SimpleNamespace(name="t1"),
+                        SimpleNamespace(name="list_background_tasks"),
+                    ]
+                ),
+            ),
+            patch(f"{_AGENT_HUB_MODULE}.AgentConfig", side_effect=fake_config),
+        ):
+            result = asyncio.run(
+                spawn_sub_agent.ainvoke(
+                    {
+                        "args": {"agent_name": "worker", "task": "task"},
+                        "name": "spawn_sub_agent",
+                        "type": "tool_call",
+                        "id": "call-domain",
+                    },
+                    config=cfg,
+                )
+            )
+        return captured, getattr(result, "content", result)
+
+    def test_research_domain_disables_background_and_requires_wait(self):
+        captured, content = self._spawn_with_captured_config(
+            {"enable_background_tasks": False}
+        )
+        self.assertFalse(captured["enable_background_tasks"])
+        tool_names = [getattr(t, "name", "") for t in captured["tools"]]
+        self.assertNotIn("list_background_tasks", tool_names)
+        self.assertIn("wait_for_subagent", content)
+        self.assertNotIn("自动通知", content)
+
+    def test_chat_domain_keeps_background_and_auto_notify(self):
+        captured, content = self._spawn_with_captured_config({})
+        self.assertTrue(captured["enable_background_tasks"])
+        self.assertIn("自动通知", content)
+
 
 if __name__ == "__main__":
     unittest.main()

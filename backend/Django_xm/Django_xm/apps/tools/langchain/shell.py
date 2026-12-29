@@ -1296,6 +1296,14 @@ class ShellExecTool(AsyncToolMixin, BaseTool):
         enable_sandbox = bool(configurable.get("enable_sandbox", False))
         thread_id = str(configurable.get("thread_id", "") or "")
 
+        if run_in_background and not bool(configurable.get("enable_background_tasks", True)):
+            return StandardToolResult(
+                content="当前执行域不支持后台任务，请去掉 run_in_background 同步执行。",
+                status=ToolStatus.ERROR,
+                source="shell_exec",
+                metadata={"command": command, "background_disabled": True},
+            ).to_tool_message()
+
         if run_in_background:
             from Django_xm.apps.background_tasks.services.command_runner import start_shell_task
 

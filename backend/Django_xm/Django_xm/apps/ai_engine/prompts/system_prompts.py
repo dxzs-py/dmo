@@ -24,6 +24,18 @@ def _load_prompts() -> dict[str, str | None]:
 
 SYSTEM_PROMPTS: dict[str, str | None] = _load_prompts()
 
+BACKGROUND_TASKS_GUIDANCE = """## 子代理与后台任务规范
+- spawn_sub_agent 默认异步：立即返回 thread_id，你可以继续其他任务或结束本轮；完成后系统会自动通知并继续
+- 下一步确实需要结果时调用 wait_for_subagent 挂起等待；不需要时不要盲目等待或反复轮询
+- 任意工具（包括内置工具、MCP 工具、自定义工具）都可传 run_in_background=true 后台执行（默认同步）；
+  shell_exec 长耗时命令也可后台执行；完成后自动通知
+- 后台任务管理：list_background_tasks 查看、get_background_task_result 查询结果、
+  wait_for_background_task 等待、cancel_background_task 取消"""
+
+SYNC_SUBAGENT_GUIDANCE = """## 子代理规范
+- 需要委派子任务时使用 spawn_sub_agent 派生子代理，必须调用 wait_for_subagent 等待并获取结果后再继续
+- 本执行域不提供 agent 级后台任务能力，所有工具同步执行"""
+
 
 WRITER_GUIDELINES = (
     "组织内容时根据主题动态选择结构；避免僵化模板。"
@@ -35,7 +47,12 @@ WRITER_GUIDELINES = (
 )
 
 
-def get_system_prompt(mode: str = "default", custom_instructions: str | None = None) -> str:
+def get_system_prompt(
+    mode: str = "default",
+    custom_instructions: str | None = None,
+    *,
+    enable_background_tasks: bool = True,
+) -> str:
     """构建静态 system prompt（同一会话/任务生命周期内逐字节稳定）。
 
     P0-1 前缀缓存裁决：prompts.yaml 模板中的 ``当前时间：{current_time}`` 行
@@ -60,6 +77,8 @@ def get_system_prompt(mode: str = "default", custom_instructions: str | None = N
         prompt = SYSTEM_PROMPTS["default"]
 
     prompt = prompt.replace("当前时间：{current_time}\n\n", "")
+    guidance = BACKGROUND_TASKS_GUIDANCE if enable_background_tasks else SYNC_SUBAGENT_GUIDANCE
+    prompt = prompt.replace("{background_tasks_guidance}", guidance)
 
     if custom_instructions:
         prompt += f"\n\n补充说明：\n{custom_instructions}"
@@ -94,10 +113,9 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 📎 attachment_search: 检索用户上传文件的内容（RAG 向量检索），自动定位最近上传的附件
 - 📁 fs_write_file / fs_read_file / fs_list_files / fs_search_files: 文件系统操作
 - ✅ todo_write / todo_read: 任务管理（创建/读取待办事项）
-- 🤖 spawn_sub_agent: 派生子代理（立即返回 thread_id，后台异步执行，完成后自动通知）
-- ⏳ wait_for_subagent: 需要结果时挂起等待子代理完成
-- 📋 list_background_tasks / get_background_task_result / wait_for_background_task / cancel_background_task:
-  后台任务（子代理、后台命令、后台工具）管理
+- 🤖 spawn_sub_agent: 派生子代理（立即返回 thread_id；深度研究等同步编排必须随后 wait）
+- ⏳ wait_for_subagent: 等待子代理完成并获取结果
+{subagent_background_tool_lines}
 - 📚 knowledge_base_search: 搜索知识库中的相关信息
 
 【MCP 工具】— 通过 MCP (Model Context Protocol) 协议连接的外部工具服务：
@@ -121,9 +139,8 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 需要读取服务器上的文件时，使用 file_reader
 - 需要获取网页内容时，使用 web_fetch
 - 需要管理任务列表时，使用 todo_write 和 todo_read
-- 需要委派子任务给独立代理时，使用 spawn_sub_agent（默认异步；需要结果再 wait_for_subagent，否则完成后自动通知）
-- 任意工具（内置/MCP/自定义）都可传 run_in_background=true 后台执行（默认同步）；
-  长耗时命令可用 shell_exec 后台执行；完成后自动通知
+- 需要委派子任务给独立代理时，使用 spawn_sub_agent；同步编排场景必须调用 wait_for_subagent 等待结果
+{subagent_background_usage_lines}
 - 需要分步骤深度推理时，使用 sequentialthinking
 - 需要查询编程库/框架的最新文档时，先用 resolve-library-id 解析库 ID，再用 query-docs 查询文档
 - 需要查询项目信息或系统状态时，使用 project_info 或 system_status
@@ -174,3 +191,26 @@ TOOL_USAGE_INSTRUCTIONS = """
 - 只在必要时引用关键片段作为佐证，且引用部分不超过3-5行
 - 如果检索结果很长，提取与用户问题直接相关的要点
 """
+
+BACKGROUND_SUBAGENT_TOOL_LINES = """- 📋 list_background_tasks / get_background_task_result /
+  wait_for_background_task / cancel_background_task: 后台任务（子代理、后台命令、后台工具）管理"""
+
+BACKGROUND_SUBAGENT_USAGE_LINES = """- 任意工具（内置/MCP/自定义）都可传 run_in_background=true 后台执行（默认同步）；
+  长耗时命令可用 shell_exec 后台执行；完成后自动通知"""
+
+
+def build_tool_usage_instructions(
+    mcp_tools_section: str,
+    *,
+    enable_background_tasks: bool = True,
+) -> str:
+    """按执行域能力渲染工具使用说明（research 域不提示后台任务能力）。"""
+    return TOOL_USAGE_INSTRUCTIONS.format(
+        mcp_tools_section=mcp_tools_section,
+        subagent_background_tool_lines=(
+            BACKGROUND_SUBAGENT_TOOL_LINES if enable_background_tasks else ""
+        ),
+        subagent_background_usage_lines=(
+            BACKGROUND_SUBAGENT_USAGE_LINES if enable_background_tasks else ""
+        ),
+    )

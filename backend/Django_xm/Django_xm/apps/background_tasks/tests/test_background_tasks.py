@@ -862,5 +862,187 @@ class GenericToolBackgroundRunnerTests(TransactionTestCase):
         self.assertIn("boom-error", note.content)
 
 
+class ResearchNotificationDecouplingTests(TestCase):
+    """深度研究域不产生 agent 级后台通知，也不向 chat 会话冒泡。"""
+
+    def setUp(self):
+        from Django_xm.apps.research.models import ResearchTask
+
+        self.user = _make_user("research_bg_user")
+        self.session = _make_session(self.user, "sess-research-root")
+        self.research_task = ResearchTask.objects.create(
+            task_id="research-task-1",
+            query="研究主题",
+            session_id=self.session.session_id,
+            created_by=self.user,
+        )
+
+    def test_research_task_owner_skips_notification(self):
+        inst = SubAgentInstance.objects.create(
+            thread_id="subagent_research_1",
+            parent_thread_id=self.research_task.task_id,
+            status=SubAgentStatus.COMPLETED,
+            result_preview="research subagent done",
+            metadata={
+                "agent_name": "web-researcher",
+                "chat_session_id": self.session.session_id,
+                "user_id": self.user.id,
+            },
+        )
+        roots = notifications._handle_task_terminal_sync(
+            task_id=inst.thread_id,
+            owner_thread_id=self.research_task.task_id,
+            kind=NotificationSourceKind.SUBAGENT,
+            status="completed",
+            awaited=False,
+        )
+        self.assertEqual(roots, [])
+        self.assertFalse(AgentNotification.objects.exists())
+
+    def test_research_nested_subagent_skips_notification(self):
+        parent = SubAgentInstance.objects.create(
+            thread_id="subagent_research_parent",
+            parent_thread_id=self.research_task.task_id,
+            status=SubAgentStatus.COMPLETED,
+            metadata={"agent_name": "parent", "chat_session_id": self.session.session_id},
+        )
+        child = SubAgentInstance.objects.create(
+            thread_id="subagent_research_child",
+            parent_thread_id=parent.thread_id,
+            status=SubAgentStatus.COMPLETED,
+            result_preview="child done",
+            metadata={"agent_name": "child", "chat_session_id": self.session.session_id},
+        )
+        roots = notifications._handle_task_terminal_sync(
+            task_id=child.thread_id,
+            owner_thread_id=parent.thread_id,
+            kind=NotificationSourceKind.SUBAGENT,
+            status="completed",
+            awaited=False,
+        )
+        self.assertEqual(roots, [])
+        self.assertFalse(AgentNotification.objects.exists())
+
+
+class ResearchBackgroundGateTests(SimpleTestCase):
+    """深度研究域关闭 agent 级后台能力；chat 域保持开启。"""
+
+    def _capture_base_build(self, config, tools) -> dict:
+        captured: dict = {}
+
+        def fake_create_agent(**kwargs):
+            captured.update(kwargs)
+            return mock.MagicMock(name="agent-graph")
+
+        with (
+            mock.patch(
+                "Django_xm.apps.agent_hub.tool_resolver.resolve_tools",
+                new=mock.AsyncMock(return_value=tools),
+            ),
+            mock.patch(
+                "Django_xm.apps.agent_hub.builders._common.build_dynamic_context_prompt",
+                new=mock.AsyncMock(return_value=None),
+            ),
+            mock.patch(
+                "Django_xm.apps.ai_engine.prompts.system_prompts.get_system_prompt",
+                return_value="PROMPT",
+            ),
+            mock.patch("langchain.agents.create_agent", side_effect=fake_create_agent),
+        ):
+            from Django_xm.apps.agent_hub.builders.base_builder import BaseAgentBuilder
+
+            asyncio.run(BaseAgentBuilder()._build_internal(config))
+        return captured
+
+    @staticmethod
+    def _echo_tool():
+        from langchain_core.tools import tool
+
+        @tool
+        def echo_tool(text: str) -> str:
+            """回显工具"""
+            return text
+
+        return echo_tool
+
+    def test_base_builder_disables_background_tools_and_middleware(self):
+        from Django_xm.apps.agent_hub.config import AgentConfig, AgentType
+        from Django_xm.apps.agent_hub.subagent_tools.background import list_background_tasks
+
+        echo_tool = self._echo_tool()
+        captured = self._capture_base_build(
+            AgentConfig(
+                agent_type=AgentType.BASE,
+                model_name="gpt-4o",
+                user_id=1,
+                session_id="research-sub",
+                enable_background_tasks=False,
+            ),
+            [echo_tool, list_background_tasks],
+        )
+        names = {t.name for t in captured["tools"]}
+        self.assertIn("echo_tool", names)
+        self.assertNotIn("list_background_tasks", names)
+        self.assertNotIn("wait_for_background_task", names)
+        self.assertFalse(
+            any(isinstance(m, BackgroundNotificationMiddleware) for m in captured["middleware"])
+        )
+
+    def test_base_builder_keeps_background_for_chat_domain(self):
+        from Django_xm.apps.agent_hub.config import AgentConfig, AgentType
+        from Django_xm.apps.agent_hub.subagent_tools.background import list_background_tasks
+
+        echo_tool = self._echo_tool()
+        captured = self._capture_base_build(
+            AgentConfig(
+                agent_type=AgentType.BASE,
+                model_name="gpt-4o",
+                user_id=1,
+                session_id="chat-sess",
+            ),
+            [echo_tool, list_background_tasks],
+        )
+        names = {t.name for t in captured["tools"]}
+        self.assertIn("echo_tool", names)
+        self.assertIn("list_background_tasks", names)
+        self.assertIn("wait_for_background_task", names)
+        self.assertTrue(
+            any(isinstance(m, BackgroundNotificationMiddleware) for m in captured["middleware"])
+        )
+
+    def test_shell_exec_rejects_background_when_disabled(self):
+        from Django_xm.apps.tools.langchain.shell import shell_exec
+
+        with mock.patch(
+            "Django_xm.apps.background_tasks.services.command_runner.start_shell_task"
+        ) as start_mock:
+            out = shell_exec._run(
+                "echo hi",
+                run_in_background=True,
+                config={"configurable": {"enable_background_tasks": False}},
+            )
+        self.assertIn("不支持后台任务", out)
+        start_mock.assert_not_called()
+
+    def test_prompts_omit_background_guidance_when_disabled(self):
+        from Django_xm.apps.ai_engine.prompts.system_prompts import (
+            build_tool_usage_instructions,
+            get_system_prompt,
+        )
+
+        sync_prompt = get_system_prompt("default", enable_background_tasks=False)
+        self.assertIn("不提供 agent 级后台任务", sync_prompt)
+        self.assertNotIn("run_in_background", sync_prompt)
+        enabled_prompt = get_system_prompt("default")
+        self.assertIn("run_in_background", enabled_prompt)
+
+        sync_tools = build_tool_usage_instructions("", enable_background_tasks=False)
+        self.assertNotIn("list_background_tasks", sync_tools)
+        self.assertNotIn("run_in_background", sync_tools)
+        enabled_tools = build_tool_usage_instructions("")
+        self.assertIn("list_background_tasks", enabled_tools)
+        self.assertIn("run_in_background", enabled_tools)
+
+
 if __name__ == "__main__":
     unittest.main()

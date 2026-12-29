@@ -59,10 +59,10 @@ class SpawnSubAgentTool(BaseTool):
         default_factory=lambda: {"tier": "extended", "visibility": "selectable", "category": "agent"}
     )
     description: str = (
-        "派生一个子代理独立执行指定任务。本工具立即返回子代理 thread_id（即后台 task_id），"
-        "父代理可继续其他任务或结束本轮；子代理完成后系统会自动通知你并继续处理。"
-        "如果下一步立即需要子代理结果，可随后调用 wait_for_subagent 挂起等待；"
-        "也可用 list_background_tasks / get_background_task_result / cancel_background_task 管理。"
+        "派生一个子代理独立执行指定任务。本工具立即返回子代理 thread_id（即后台 task_id）。"
+        "普通代理模式可继续其他任务或结束本轮，子代理完成后系统会自动通知你并继续处理；"
+        "下一步立即需要结果时调用 wait_for_subagent 挂起等待。"
+        "深度研究等同步编排场景必须调用 wait_for_subagent 等待结果后再继续。"
         "适用：并行处理子任务、把独立工作委派给专门代理。"
         "不适用：需要立即拿到结果的单步操作（应由父代理直接完成）。"
         "参数：agent_name-子代理名称（必填，简短标识，"
@@ -136,6 +136,7 @@ class SpawnSubAgentTool(BaseTool):
             provider_id = configurable.get("provider_id")
             model_name = configurable.get("model_name")
             store = configurable.get("store")
+            enable_background_tasks = bool(configurable.get("enable_background_tasks", True))
 
             # 工具集：继承父 agent 全部工具 + 注册表专用工具 + 显式 tools（去重）。
             # spawn/wait 一并继承以支持嵌套子代理（深度上限由 _resolve_depth 兜底，
@@ -151,6 +152,10 @@ class SpawnSubAgentTool(BaseTool):
             extra_tools = await self._resolve_extra_tools(tools, user_id) if tools else []
 
             merged = self._merge_tools(main_tools, dedicated_tools, extra_tools)
+            if not enable_background_tasks:
+                from Django_xm.apps.agent_hub.subagent_tools.background import strip_background_task_tools
+
+                merged = strip_background_task_tools(merged)
 
             # system_prompt：注册表角色提示（命中注册表时）；否则空，由 task 作为任务输入。
             # 角色词为注册表内置数据（spec 任务 4.3 环 3：原经本层从
@@ -169,6 +174,8 @@ class SpawnSubAgentTool(BaseTool):
                 store=store,
                 # 深度思考继承主 agent 实际生效开关（含 provider 禁用注入，见 model_resolver）
                 enable_deep_thinking=enable_deep_thinking,
+                # 后台能力按执行域继承：chat 开启，深度研究关闭
+                enable_background_tasks=enable_background_tasks,
             )
 
             runtime = get_subagent_runtime()
@@ -180,13 +187,18 @@ class SpawnSubAgentTool(BaseTool):
                 spawn_tool_call_id=spawn_tool_call_id,
             )
 
+            guidance = (
+                "子代理独立异步运行；需要结果时调用 wait_for_subagent，"
+                "否则完成后系统会自动通知你。"
+                if enable_background_tasks
+                else "请调用 wait_for_subagent 等待其完成并获取结果后再继续。"
+            )
             return (
                 "子代理已启动\n"
                 f"- 名称: {agent_name}\n"
                 f"- thread_id: {instance.thread_id}\n"
                 f"- 状态: {instance.status}\n\n"
-                "子代理独立异步运行；需要结果时调用 wait_for_subagent，"
-                "否则完成后系统会自动通知你。其思考/工具/审批将展示在子代理卡片中。"
+                f"{guidance}其思考/工具/审批将展示在子代理卡片中。"
             )
         except Exception as e:
             # 嵌套超限 / 参数非法等：作为 Tool 错误结果返回，不终止父 graph

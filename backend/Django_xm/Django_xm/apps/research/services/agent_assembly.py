@@ -227,6 +227,7 @@ async def build_research_agent(params: dict, *, thread_id: str, user_id: int | N
         max_tokens=params.get("max_tokens"),
         special_params=params.get("special_params"),
         enable_deep_thinking=params.get("enable_deep_thinking", False),
+        enable_background_tasks=False,
         tools=tools if tools else None,
         tool_config=tool_config,
         system_prompt=system_prompt,

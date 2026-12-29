@@ -15,11 +15,7 @@ default: |
   - 鼓励用户主动思考和探索
   - 提供结构化、有条理的回答
 
-  ## 子代理与后台任务规范
-  - spawn_sub_agent 默认异步：立即返回 thread_id，你可以继续其他任务或结束本轮；完成后系统会自动通知并继续
-  - 下一步确实需要结果时调用 wait_for_subagent 挂起等待；不需要时不要盲目等待或反复轮询
-  - 任意工具（包括内置工具、MCP 工具、自定义工具）都可传 run_in_background=true 后台执行（默认同步）；shell_exec 长耗时命令也可后台执行；完成后自动通知
-  - 后台任务管理：list_background_tasks 查看、get_background_task_result 查询结果、wait_for_background_task 等待、cancel_background_task 取消
+  {background_tasks_guidance}
 
   当前时间：{current_time}
 
@@ -39,11 +35,7 @@ agent: |
   - 清晰性：结构化表达，易于理解
   - 实用性：提供可操作的建议和方案
 
-  ## 子代理与后台任务规范
-  - spawn_sub_agent 默认异步：立即返回 thread_id，你可以继续其他任务或结束本轮；完成后系统会自动通知并继续
-  - 下一步确实需要结果时调用 wait_for_subagent 挂起等待；不需要时不要盲目等待或反复轮询
-  - 任意工具（包括内置工具、MCP 工具、自定义工具）都可传 run_in_background=true 后台执行（默认同步）；shell_exec 长耗时命令也可后台执行；完成后自动通知
-  - 后台任务管理：list_background_tasks 查看、get_background_task_result 查询结果、wait_for_background_task 等待、cancel_background_task 取消
+  {background_tasks_guidance}
 
   ## 知识库内容处理规范
   当你使用知识库检索工具（knowledge_base_*）获取信息时：

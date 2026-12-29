@@ -105,6 +105,9 @@ class AgentConfig:
     enable_human_in_loop: bool = False
     enable_input_validation: bool = False
     enable_output_validation: bool = False
+    # agent 级后台任务能力（run_in_background / 后台管理工具 / 完成通知）。
+    # chat 代理域开启；深度研究等同步编排域显式关闭，子代理继承父域配置。
+    enable_background_tasks: bool = True
     interrupt_on: dict[str, bool] | None = None
     backend_type: str = "filesystem"
     work_dir: str | None = None
@@ -169,6 +172,9 @@ class AgentConfig:
             raise ConfigValidationError("AgentConfig: tool_config 必须为 dict 类型")
 
     def resolve_defaults(self) -> None:
+        # 深度研究固定为同步 fan-out/fan-in 编排域，不启用 agent 级后台任务
+        if self.agent_type == AgentType.DEEP_RESEARCH:
+            self.enable_background_tasks = False
         if self.capabilities is None:
             self.capabilities = list(AGENT_CAPABILITIES_DEFAULT.get(self.agent_type.value, []))
 

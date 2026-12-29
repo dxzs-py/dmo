@@ -5,6 +5,7 @@
 - 等待链路已消费的任务不重复通知；
 - owner 为已终态子代理时向上冒泡到父线程直至根会话；
 - 子代理终态时把仍挂在它名下未投递的通知冒泡给父线程；
+- 深度研究域任务不产生通知、不向 chat 会话冒泡；
 - 根会话通知发布 SIGNAL_NOTIFY 信令，由 FastAPI SessionManager 决定注入或自动续跑 turn。
 
 所有 DB 操作走同步函数 + sync_to_async 包装（调用方可能处于 FastAPI 事件循环）。
@@ -46,6 +47,30 @@ def _subagent_metadata(thread_id: str) -> dict[str, Any]:
     return (instance.metadata or {}) if instance is not None else {}
 
 
+def is_research_owned_thread(thread_id: str) -> bool:
+    """判断线程是否归属深度研究域（ResearchTask 自身或其子代理树）。
+
+    深度研究不使用 agent 级后台任务/完成通知，其任务内子代理完成由等待/挂起
+    链路消费；该判断用于阻止通知创建与向 chat 会话冒泡。
+    """
+    from django.apps import apps
+
+    ResearchTask = apps.get_model("research", "ResearchTask")
+    current = thread_id or ""
+    seen: set[str] = set()
+    for _ in range(_MAX_ESCALATE_DEPTH):
+        if not current or current in seen:
+            return False
+        seen.add(current)
+        if ResearchTask.objects.filter(task_id=current).exists():
+            return True
+        instance = SubAgentInstance.objects.filter(thread_id=current).first()
+        if instance is None:
+            return False
+        current = instance.parent_thread_id or ""
+    return False
+
+
 def resolve_recipient(thread_id: str) -> tuple[str, str]:
     """解析通知最终接收线程与根会话 ID。
 
@@ -59,21 +84,6 @@ def resolve_recipient(thread_id: str) -> tuple[str, str]:
             break
         instance = SubAgentInstance.objects.filter(thread_id=current).first()
         if instance is None:
-            # 深度研究任务线程：活跃时通知发给 research task（由其图中间件消费）；
-            # 已终态则升级到关联 chat 会话（空闲时自动续跑总结）。
-            from django.apps import apps
-
-            ResearchTask = apps.get_model("research", "ResearchTask")
-            research_task = ResearchTask.objects.filter(task_id=current).first()
-            if research_task is not None:
-                chat_session_id = research_task.session_id or root_session_id or ""
-                if research_task.status in ("completed", "failed", "cancelled"):
-                    if chat_session_id:
-                        root_session_id = root_session_id or chat_session_id
-                        current = chat_session_id
-                        continue
-                    return current, root_session_id or current
-                return current, chat_session_id or root_session_id or current
             # 根会话（chat session_id）
             if not root_session_id:
                 root_session_id = current
@@ -170,6 +180,12 @@ def _handle_task_terminal_sync(
 ) -> list[str]:
     """同步核心：写通知/消费/冒泡，返回需要发信令唤醒的根会话 ID 列表。"""
     root_sessions: list[str] = []
+
+    # 深度研究域（ResearchTask 及其子代理树）不使用 agent 级后台通知：
+    # 任务内子代理由等待/挂起链路消费，终态后也不向关联 chat 会话冒泡。
+    if is_research_owned_thread(owner_thread_id) or is_research_owned_thread(task_id):
+        _consume_notifications_for_sources_sync([task_id])
+        return root_sessions
 
     if kind == NotificationSourceKind.SUBAGENT:
         root_sessions.extend(_escalate_pending_for_terminal_subagent_sync(task_id))

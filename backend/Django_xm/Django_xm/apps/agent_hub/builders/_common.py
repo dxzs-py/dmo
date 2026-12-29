@@ -249,16 +249,24 @@ async def build_dynamic_context_prompt(
         skill_instructions = _build_skill_metadata_section(tools, skill_counts)
 
         from Django_xm.apps.ai_engine.prompts.system_prompts import (
-            TOOL_USAGE_INSTRUCTIONS,
+            build_tool_usage_instructions,
             format_current_time_line,
             get_system_prompt,
         )
 
-        static_prompt = get_system_prompt(mode=prompt_mode, custom_instructions=skill_instructions)
+        enable_background_tasks = bool(getattr(config, "enable_background_tasks", True))
+        static_prompt = get_system_prompt(
+            mode=prompt_mode,
+            custom_instructions=skill_instructions,
+            enable_background_tasks=enable_background_tasks,
+        )
 
         if tools_desc is None and tools:
             mcp_section = _build_mcp_tools_section(tools)
-            tools_desc = TOOL_USAGE_INSTRUCTIONS.format(mcp_tools_section=mcp_section)
+            tools_desc = build_tool_usage_instructions(
+                mcp_section,
+                enable_background_tasks=enable_background_tasks,
+            )
         if tools_desc:
             static_prompt = f"{static_prompt}\n\n<tools>\n{tools_desc}\n</tools>"
 

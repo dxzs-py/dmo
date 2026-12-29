@@ -567,6 +567,7 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             for _key in (
                 "_on_tool_event", "_on_subagent_content", "chat_session_id", "assistant_message_id",
                 "_skill_allowed_tools",  # skill fork 审批预授权（B3）
+                "enable_background_tasks",
             ):
                 if _key in configurable and configurable[_key] is not None:
                     cfg[_key] = configurable[_key]
@@ -579,6 +580,8 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             cfg["assistant_message_id"] = meta["assistant_message_id"]
         if not cfg.get("_skill_allowed_tools") and meta.get("_skill_allowed_tools"):
             cfg["_skill_allowed_tools"] = meta["_skill_allowed_tools"]  # 重启恢复兜底（B3）
+        if "enable_background_tasks" not in cfg and "enable_background_tasks" in meta:
+            cfg["enable_background_tasks"] = bool(meta.get("enable_background_tasks", True))
         if agent_config is not None:
             cfg["tool_names"] = [
                 getattr(t, "name", "") for t in (getattr(agent_config, "tools", None) or [])
@@ -590,6 +593,10 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             cfg["store"] = getattr(agent_config, "store", None)
             cfg["enable_deep_thinking"] = bool(
                 getattr(agent_config, "enable_deep_thinking", False)
+            )
+            # 后台任务能力按执行域继承：chat 开启，深度研究关闭
+            cfg["enable_background_tasks"] = bool(
+                getattr(agent_config, "enable_background_tasks", True)
             )
             # 任务级沙箱开关继承：主 agent（research_runner/chat_service 写入
             # configurable）开启时，子代理 HIGH 级命令同样进容器隔离，避免泄漏本机。
@@ -778,4 +785,5 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             session_id=meta.get("session_id"),
             model_name=meta.get("model_name"),
             provider_id=meta.get("provider_id"),
+            enable_background_tasks=bool(meta.get("enable_background_tasks", True)),
         )
