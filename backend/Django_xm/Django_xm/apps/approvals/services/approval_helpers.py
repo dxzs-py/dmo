@@ -3,14 +3,14 @@
 提供统一的 tool_calls approval 状态注入函数，供 ChatMessageSerializer
 和 SnapshotView 共用，确保所有返回 tool_calls 的 API 响应包含完整的
 审批中间态（pending/waiting/processing）与 UI 展示字段
-（title/description/operation/danger_level 等），刷新后初始加载即可
+（title/description/operation/risk_level 等），刷新后初始加载即可
 恢复审批按钮与审批面板完整内容。
 
 设计原则：
 - 单一数据源：approval 状态始终从 Approval 表动态查询，避免 DB 字段陈旧
 - 批量优化：支持预查询 approval_index 注入，避免 ListSerializer N+1
 - 字段对齐：approval_index 字段与 WebSocket 事件 approval payload 结构对齐
-  （title/description/operation/danger_level/action/user_input 等），
+  （title/description/operation/risk_level/action/user_input 等），
   确保触发浏览器（SSE/WebSocket）与非触发浏览器（快照 API）获取一致的
   approval 数据结构
 - 缺失回退：当 ChatMessage.tool_calls 缺失某些 tool_call_id 时，
@@ -32,7 +32,7 @@ def build_approval_index_item(apv):
     """从 Approval 实例构建索引项（与 WebSocket 事件 approval payload 字段对齐）。
 
     字段来源：
-    - 模型字段：state/tool_name/parameters/title/description/operation/danger_level/
+    - 模型字段：state/tool_name/parameters/title/description/operation/
                 action/user_input/source/source_id/chat_session_id/interrupt_id/created_at/expires_at
     - extra JSON：tool_call_id/message_id/graph_interrupt_id/tool_config 等
 
@@ -61,10 +61,9 @@ def build_approval_index_item(apv):
         "title": apv.title or "",
         "description": apv.description or "",
         "operation": apv.operation or "",
-        "danger_level": apv.danger_level or "medium",
         "action": apv.action or "confirm",
         "user_input": apv.user_input,
-        # risk_level（新标准风险等级，优先于 danger_level）
+        # risk_level（唯一权威风险等级）
         "risk_level": extra.get("risk_level"),
         # 子 agent 嵌套层级字段（Phase E3，前端展示完整调用链路）
         "parent_tool_call_id": extra.get("parent_tool_call_id"),
@@ -178,7 +177,6 @@ def _build_approval_payload_from_index(apv_info):
         "title": apv_info.get("title") or "",
         "description": apv_info.get("description") or "",
         "operation": apv_info.get("operation") or "",
-        "danger_level": apv_info.get("danger_level") or "medium",
         "action": apv_info.get("action") or "confirm",
         # === 可选输入字段（1） ===
         "user_input": apv_info.get("user_input"),
@@ -216,7 +214,7 @@ def reconstruct_tool_call_from_approval(approval_info):
 
     approval 字段与 WebSocket 事件 approval payload 结构对齐
     （approval_service.build_approval_payload），包含
-    state/interrupt_id/tool_call_id/title/description/operation/danger_level/
+    state/interrupt_id/tool_call_id/title/description/operation/
     action/user_input/tool_name/parameters 等完整 UI 展示字段，
     确保重建的 tool_call 项与实时事件建立的 tool_call 项字段一致。
 
@@ -274,13 +272,13 @@ def enrich_tool_calls_with_approvals(tool_calls, session_id, approval_index=None
 
     供 ChatMessageSerializer 和 SnapshotView 共用，确保所有返回 tool_calls
     的 API 响应包含完整的审批中间态（pending/waiting/processing）与 UI 展示字段
-    （title/description/operation/danger_level 等）。
+    （title/description/operation/risk_level 等）。
 
     合并策略：
     - tool_call_id 取值优先级：tc.tool_call_id → tc.id（兼容旧格式）
     - approval 字段缺失：设置为索引中的完整 approval 副本
       （包含 state/approval_id/tool_call_id/tool_name/parameters/title/
-      description/operation/danger_level/action 等，与 WebSocket 事件对齐）
+      description/operation/risk_level/action 等，与 WebSocket 事件对齐）
     - approval 字段已存在：仅补充缺失字段（state/approval_id 与 UI 展示字段），
       保留 tool_call 自身已有的 approval 信息（避免覆盖前端写入的
       graph_interrupt_id / interrupt_id 等）

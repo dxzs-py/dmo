@@ -38,7 +38,6 @@ def _middleware_request(**overrides):
         "title": "执行命令",
         "description": "执行 ls 命令",
         "operation": "ls -la",
-        "danger_level": "medium",
         "risk_level": "controlled",
         "args": {"command": "ls"},
     }
@@ -66,7 +65,6 @@ class BatchFormatPassthroughTests(SimpleTestCase):
         self.assertEqual(entry["title"], "执行命令")
         self.assertEqual(entry["description"], "执行 ls 命令")
         self.assertEqual(entry["operation"], "ls -la")
-        self.assertEqual(entry["danger_level"], "medium")
         self.assertEqual(entry["risk_level"], "controlled")
         self.assertEqual(entry["parameters"], {"command": "ls"})
         # 生产者不产 action，恒为默认值

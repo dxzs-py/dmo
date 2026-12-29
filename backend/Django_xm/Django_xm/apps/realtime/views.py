@@ -136,7 +136,7 @@ class SnapshotView(APIView):
         # Approval 无 updated_at 字段，使用 resolved_at 表示审批终结时间。
         # approval_index 复用 build_approval_index_item 构建完整字段（与 WebSocket 事件
         # approval payload 对齐），确保快照 API 返回的 tool_calls.approval 包含
-        # title/description/operation/danger_level 等 UI 展示字段。
+        # title/description/operation/risk_level 等 UI 展示字段。
         approvals_qs = Approval.objects.filter(chat_session_id=session_id)
         approvals_data = []
         approval_index = {}

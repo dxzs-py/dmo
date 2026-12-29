@@ -101,7 +101,6 @@ def _build_idempotent_data(interrupt_id):
         "tool_name": approval.tool_name,
         "title": approval.title,
         "action": approval.action,
-        "danger_level": approval.danger_level,
         "created_at": approval.created_at.isoformat() if approval.created_at else None,
         "resolved_at": approval.resolved_at.isoformat() if approval.resolved_at else None,
         "idempotent": True,

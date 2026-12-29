@@ -17,7 +17,7 @@
 
 import os
 
-from Django_xm.common.risk_levels import RiskLevel, from_danger_level
+from Django_xm.common.risk_levels import RiskLevel
 
 
 class ApprovalPolicy:
@@ -28,8 +28,7 @@ class ApprovalPolicy:
         - build_operation_desc: 构建操作描述（前端展示）
 
     可选重写：
-        - assess_danger: 评估旧格式危险等级（默认 medium）
-        - assess_risk: 评估新 RiskLevel 等级（默认从 assess_danger 转换）
+        - assess_risk: 评估 RiskLevel 等级（默认 CONTROLLED，需审批）
         - build_title: 构建审批标题
         - build_description: 构建审批描述
     """
@@ -46,18 +45,10 @@ class ApprovalPolicy:
         """
         return self.assess_risk(args) != RiskLevel.SAFE
 
-    def assess_danger(self, args: dict) -> str:
-        """评估旧格式危险等级：low/medium/high。
-
-        保留以兼容 DB 字段 danger_level。
-        新代码应使用 assess_risk()。
-        """
-        return "medium"
-
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         """评估风险等级：SAFE/CONTROLLED/HIGH。
 
-        默认实现：从 assess_danger 转换。
+        默认实现：CONTROLLED（需审批），并应用子 agent 风险加权。
         子类应重写以实现精确的风险评估。
 
         Args:
@@ -67,10 +58,7 @@ class ApprovalPolicy:
                 - depth: int，嵌套层级（0=主 agent）
                 - agent_name: str，子 agent 名称
         """
-        return self._apply_subagent_weighting(
-            from_danger_level(self.assess_danger(args)),
-            subagent_context,
-        )
+        return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
 
     def _apply_subagent_weighting(
         self,
@@ -165,15 +153,6 @@ class ShellExecApprovalPolicy(ApprovalPolicy):
             assess_command_risk_level(command, working_dir), subagent_context
         )
 
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
-
 
 class FileReaderApprovalPolicy(ApprovalPolicy):
     """file_reader 工具审批策略
@@ -198,15 +177,6 @@ class FileReaderApprovalPolicy(ApprovalPolicy):
         if os.path.isabs(file_path):
             return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
         return RiskLevel.SAFE  # 相对路径，沙箱内自动通过
-
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
 
 
 class FsWriteFileApprovalPolicy(ApprovalPolicy):
@@ -233,15 +203,6 @@ class FsWriteFileApprovalPolicy(ApprovalPolicy):
             return self._apply_subagent_weighting(RiskLevel.HIGH, subagent_context)
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
 
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
-
 
 class SpawnApprovalPolicy(ApprovalPolicy):
     """spawn_sub_agent 工具审批策略。
@@ -254,10 +215,6 @@ class SpawnApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
-
-    def assess_danger(self, args: dict) -> str:
-        risk = self.assess_risk(args)
-        return "medium" if risk == RiskLevel.CONTROLLED else "low"
 
 
 # ── deepagents 框架工具审批策略 ──────────────────────────────────
@@ -303,15 +260,6 @@ class WriteFileApprovalPolicy(ApprovalPolicy):
             return self._apply_subagent_weighting(RiskLevel.HIGH, subagent_context)
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
 
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
-
     def build_title(self, args: dict) -> str:
         return f"写入文件: {args.get('file_path', '')}"
 
@@ -343,15 +291,6 @@ class EditFileApprovalPolicy(ApprovalPolicy):
         if file_path and os.path.isabs(file_path):
             return self._apply_subagent_weighting(RiskLevel.HIGH, subagent_context)
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
-
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
 
     def build_title(self, args: dict) -> str:
         return f"编辑文件: {args.get('file_path', '')}"
@@ -390,10 +329,6 @@ class TodoWriteApprovalPolicy(ApprovalPolicy):
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
 
-    def assess_danger(self, args: dict) -> str:
-        risk = self.assess_risk(args)
-        return "medium" if risk == RiskLevel.CONTROLLED else "low"
-
 
 class AttachmentRagSearchApprovalPolicy(ApprovalPolicy):
     """attachment_search 工具审批策略
@@ -408,9 +343,6 @@ class AttachmentRagSearchApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
-
-    def assess_danger(self, args: dict) -> str:
-        return "low"
 
 
 # ── deepagents 内置只读工具策略 ──────────────────────────────────
@@ -429,9 +361,6 @@ class LsApprovalPolicy(ApprovalPolicy):
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
 
-    def assess_danger(self, args: dict) -> str:
-        return "low"
-
 
 class GlobApprovalPolicy(ApprovalPolicy):
     """deepagents glob 工具审批策略（只读，SAFE 自动通过）"""
@@ -440,9 +369,6 @@ class GlobApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
-
-    def assess_danger(self, args: dict) -> str:
-        return "low"
 
 
 class GrepApprovalPolicy(ApprovalPolicy):
@@ -453,9 +379,6 @@ class GrepApprovalPolicy(ApprovalPolicy):
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
 
-    def assess_danger(self, args: dict) -> str:
-        return "low"
-
 
 class WebSearchApprovalPolicy(ApprovalPolicy):
     """deepagents web_search 工具审批策略（只读，SAFE 自动通过）"""
@@ -465,9 +388,6 @@ class WebSearchApprovalPolicy(ApprovalPolicy):
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
 
-    def assess_danger(self, args: dict) -> str:
-        return "low"
-
 
 class WebFetchApprovalPolicy(ApprovalPolicy):
     """deepagents web_fetch 工具审批策略（只读，SAFE 自动通过）"""
@@ -476,9 +396,6 @@ class WebFetchApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
-
-    def assess_danger(self, args: dict) -> str:
-        return "low"
 
 
 # ── 文件工具策略补全（安全修复 S-03/S-06/S-09）───────────────────
@@ -513,15 +430,6 @@ class FsReadFileApprovalPolicy(ApprovalPolicy):
             return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
         return RiskLevel.SAFE  # 相对路径，会话工作区内自动通过
 
-    def assess_danger(self, args: dict) -> str:
-        """旧格式危险等级（兼容 DB 字段 danger_level）。"""
-        risk = self.assess_risk(args)
-        if risk == RiskLevel.HIGH:
-            return "high"
-        elif risk == RiskLevel.SAFE:
-            return "low"
-        return "medium"
-
 
 class AttachmentReaderApprovalPolicy(ApprovalPolicy):
     """attachment_reader 工具审批策略（只读，SAFE 自动通过）
@@ -535,9 +443,6 @@ class AttachmentReaderApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
-
-    def assess_danger(self, args: dict) -> str:
-        return "low"
 
 
 # ── fail-closed 兜底与只读白名单（安全修复 2.1）───────────────────
@@ -565,9 +470,6 @@ class ReadOnlyApprovalPolicy(ApprovalPolicy):
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return RiskLevel.SAFE
 
-    def assess_danger(self, args: dict) -> str:
-        return "low"
-
 
 class UnregisteredToolApprovalPolicy(ApprovalPolicy):
     """未注册工具的 fail-closed 兜底策略（默认 CONTROLLED，需审批）。
@@ -590,9 +492,6 @@ class UnregisteredToolApprovalPolicy(ApprovalPolicy):
 
     def assess_risk(self, args: dict, *, subagent_context: dict | None = None) -> RiskLevel:
         return self._apply_subagent_weighting(RiskLevel.CONTROLLED, subagent_context)
-
-    def assess_danger(self, args: dict) -> str:
-        return "medium"
 
     def build_title(self, args: dict) -> str:
         return f"确认执行未知风险工具 {self.tool_name}"

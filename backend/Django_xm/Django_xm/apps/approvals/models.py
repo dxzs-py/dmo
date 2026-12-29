@@ -44,7 +44,6 @@ class Approval(models.Model):
     description = models.TextField(default="")
     action = models.CharField(max_length=32, default=ACTION_CONFIRM)
     operation = models.TextField(blank=True, default="")
-    danger_level = models.CharField(max_length=32, default="medium")
     parameters = models.JSONField(default=dict, blank=True)
     state = models.CharField(max_length=32, choices=State.choices, default=State.PENDING)
     user_input = models.TextField(null=True, blank=True)

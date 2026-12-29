@@ -149,11 +149,7 @@ class ApprovalGateway:
 
     @staticmethod
     def _is_high_risk_approval(approval: Approval) -> bool:
-        """判断审批是否为 HIGH 级风险操作。
-
-        risk_level 优先从 approval.extra.risk_level 读取（新标准），
-        回退到 danger_level 映射（兼容历史数据）。
-        """
+        """判断审批是否为 HIGH 级风险操作（从 approval.extra.risk_level 读取）。"""
         approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
         risk_level_str = approval_extra.get("risk_level")
         if risk_level_str:
@@ -161,8 +157,7 @@ class ApprovalGateway:
                 return RiskLevel(risk_level_str) == RiskLevel.HIGH
             except ValueError:
                 pass
-        # 回退：danger_level == 'high'
-        return approval.danger_level == "high"
+        return False
 
     @staticmethod
     def _check_circuit_breaker(approval: Approval) -> None:

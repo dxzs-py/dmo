@@ -272,8 +272,7 @@ class ApprovalPayload(TypedDict, total=False):
     title: str | None  # 审批标题
     description: str | None  # 审批描述
     action: str | None  # 审批动作（execute/write 等）
-    danger_level: str | None  # 危险等级（legacy: low/medium/high）
-    risk_level: str | None  # 风险等级（新标准: safe/controlled/high，优先于 danger_level）
+    risk_level: str | None  # 风险等级（safe/controlled/high，唯一权威）
     # 子 agent 嵌套层级字段（Phase E3，由 ApprovalMiddleware 透传到 Approval.extra，
     # 审批事件 payload 也携带这些字段供前端展示完整调用链路）
     parent_tool_call_id: str | None  # 父工具调用 ID（主 agent 调用 task 工具的 tool_call_id）

@@ -726,7 +726,7 @@ class LangGraphAdapter(BaseRuntimeAdapter):
 
         严格对齐 spec pending_interrupt_info 批量结构契约
         （interrupt_type / interrupt_id / requests:[{tool_call_id/tool_name/args/risk_level/reason}]），
-        框架私有字段（_approval / graph_interrupt_id / session_id / danger_level 等）不透出上层。
+        框架私有字段（_approval / graph_interrupt_id / session_id / risk_level 等）不透出上层。
         """
         for task in getattr(state, "tasks", []) or []:
             for intr in getattr(task, "interrupts", []) or []:

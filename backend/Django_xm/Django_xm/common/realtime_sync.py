@@ -397,7 +397,7 @@ async def publish_approval(
         parameters: 工具参数（必填，审批面板展示用，空参数传 {}）
         cross_module_id: 跨模块同步目标 ID
         graph_interrupt_id: 批量审批批次 ID
-        extra_fields: 追加字段（title/description/operation/danger_level 等）
+        extra_fields: 追加字段（title/description/operation/risk_level 等）
 
     Raises:
         PayloadValidationError: payload 校验失败时抛出

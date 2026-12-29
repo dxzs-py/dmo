@@ -604,7 +604,7 @@ async def _collect_chat_approvals(
             tool_call_id = approval_data.get("tool_call_id", "")
             logger.info(
                 f"approval interrupt: tool={tool_name}, "
-                f"action={action}, danger={approval_data.get('danger_level', 'medium')}, "
+                f"action={action}, risk_level={approval_data.get('risk_level')}, "
                 f"interrupt_id={approval_data.get('interrupt_id')}, "
                 f"graph_interrupt_id={graph_interrupt_id}, "
                 f"langgraph_resume_id={langgraph_resume_id}"

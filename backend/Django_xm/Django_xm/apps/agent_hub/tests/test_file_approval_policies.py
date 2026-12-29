@@ -69,9 +69,6 @@ class TestAttachmentReaderApprovalPolicy(unittest.TestCase):
         self.assertEqual(self.policy.assess_risk(args), RiskLevel.SAFE)
         self.assertFalse(self.policy.should_approve(args))
 
-    def test_danger_level_low(self):
-        self.assertEqual(self.policy.assess_danger({"attachment_id": 1}), "low")
-
 
 class TestFsWriteFilePolicyRegression(unittest.TestCase):
     """fs_write_file 既有策略回归：写操作保持审批（防补全时误降级）。"""

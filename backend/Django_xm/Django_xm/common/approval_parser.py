@@ -34,7 +34,7 @@ def parse_approval_interrupt(
     返回的每个 dict 包含前端需要的标准字段：
     - tool_name, tool_call_id, interrupt_id
     - graph_interrupt_id, langgraph_resume_id
-    - title, description, action, danger_level, risk_level
+    - title, description, action, risk_level
     - parameters, operation
     - 子代理嵌套字段（存在时透传）：parent_tool_call_id, depth,
       agent_name, agent_path, subagent_thread_id
@@ -159,7 +159,6 @@ def _build_approval_entry(
         "title": req.get("title", "确认操作"),
         "description": req.get("description", ""),
         "action": req.get("action", "confirm"),
-        "danger_level": req.get("danger_level", "medium"),
         # 不设默认值：None 供下游（approval_batch）区分"未评估"
         "risk_level": req.get("risk_level"),
         # 生产者（middleware L805）恒产 args；parameters 为对外契约字段名

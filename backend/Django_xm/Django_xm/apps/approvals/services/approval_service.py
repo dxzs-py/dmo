@@ -1,15 +1,14 @@
 """统一审批服务层。
 
 审批状态生命周期：
-  (none) → pending        request_approval：创建审批，持久化Redis，广播
+  (none) → pending        request_approval：创建审批，广播
   pending → processing    resume_approval/timeout_approval：用户审批或超时，设置resume_value，广播
   processing → terminal   complete_approval：approved/rejected/timeout，清理临时字段，广播终态，释放锁
 
-所有状态变更必须经过 persist_and_broadcast 统一持久化，确保DB、Redis、广播三者一致。
+所有状态变更必须经过 persist_and_broadcast 统一持久化，确保 DB 与广播一致。
 """
 
 import logging
-import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,18 +19,10 @@ from Django_xm.apps.approvals.services.approval_constants import (
     APPROVAL_LOCK_PREFIX,
     APPROVAL_LOCK_TTL,
 )
-from Django_xm.apps.approvals.services.approval_store import (
-    persist_approval_pending,
-    persist_approval_processed,
-    persist_approval_state,
-)
 from Django_xm.common.approval_utils import derive_cross_module_id
 from Django_xm.common.event_schema import EventSource, EventType, PayloadValidationError
 from Django_xm.common.observability.approval_metrics import approval_metrics
-from Django_xm.common.realtime_sync import (
-    _resolve_channels,
-    publish_approval_sync,
-)
+from Django_xm.common.realtime_sync import publish_approval_sync
 from Django_xm.common.redis_utils import get_redis_client
 from Django_xm.common.risk_levels import RiskLevel
 from Django_xm.common.tool_call_aggregation import STATE_TO_STATUS
@@ -67,23 +58,6 @@ def _now():
     return datetime.now(UTC)
 
 
-def _resolve_approval_channels(approval: Approval) -> tuple[str | None, str | None]:
-    """根据 approval 字段解析频道路由（委托 realtime_sync._resolve_channels）。
-
-    三模块统一路由，替代散落的 _get_approval_event_targets：
-    - CHAT: session 频道（module_id = source_id = chat_session_id）
-    - LEARNING: session 频道（module_id = source_id = thread_id）
-    - DEEP_RESEARCH + chat_session_id: 双频道（session:chat_session_id + task:source_id）
-    - DEEP_RESEARCH 无 chat_session_id: task 频道（task_id = source_id）
-
-    Returns:
-        (session_id, task_id) 二元组，由 _resolve_channels 统一计算
-    """
-    module = _SOURCE_TO_EVENT_SOURCE.get(approval.source, EventSource.CHAT)
-    module_id = approval.source_id or ""
-    return _resolve_channels(module, module_id, derive_cross_module_id(approval))
-
-
 def build_approval_payload(
     approval: Approval,
     state: str | None = None,
@@ -92,10 +66,10 @@ def build_approval_payload(
     *,
     remaining_pending_count: Any = _UNSET,
 ) -> dict[str, Any]:
-    """审批 payload 单一构造入口（四个 scope 共享字段映射表）。
+    """审批 payload 单一构造入口（三个 scope 共享字段映射表）。
 
-    历史上曾分散为四处独立构造器，已全部收敛至此：
-    新增字段只需在共享映射表登记一次，四个 scope 按需取子集并应用各自规范化，
+    历史上曾分散为多处独立构造器，已全部收敛至此：
+    新增字段只需在共享映射表登记一次，三个 scope 按需取子集并应用各自规范化，
     避免多处逻辑漂移。
 
     共享字段映射表（字段名 → 取值函数）：以 approval / approval.extra / state
@@ -104,17 +78,16 @@ def build_approval_payload(
 
     Args:
         approval: Approval 模型实例
-        state: 审批状态（persist/broadcast/sync 使用；tool 传 None）
-        scope: 输出 scope，persist / broadcast / sync / tool
-        extra: 动态附加字段（persist 合并到 payload 顶层；
-               broadcast 合并到 extra_fields，可覆盖默认值）
+        state: 审批状态（broadcast/sync 使用；tool 传 None）
+        scope: 输出 scope，broadcast / sync / tool
+        extra: 动态附加字段（broadcast 合并到 extra_fields，可覆盖默认值）
         remaining_pending_count: broadcast scope 的权威剩余 pending 计数。
                默认 _UNSET 不注入；由 sync/async 双路径计算后传入。
 
     Returns:
         dict: 对应 scope 的 payload
     """
-    if scope not in ("persist", "broadcast", "sync", "tool"):
+    if scope not in ("broadcast", "sync", "tool"):
         raise ValueError(f"未知 approval payload scope: {scope!r}")
 
     approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
@@ -158,55 +131,6 @@ def build_approval_payload(
 
     def _get(field: str) -> Any:
         return field_getters[field]()
-
-    # ── persist：Redis 持久化 payload ──
-    if scope == "persist":
-        session_id, task_id = _resolve_approval_channels(approval)
-        # cross_module_id：仅 DEEP_RESEARCH 关联 chat 时有值，前端用于识别跨模块事件
-        cross_module_id = _get("cross_module_id")
-        payload = {
-            "interrupt_id": _get("interrupt_id"),
-            "tool_call_id": _get("tool_call_id"),
-            "source": _get("source"),
-            "source_id": _get("source_id"),
-            "session_id": session_id,
-            "task_id": task_id,
-            "state": _get("state"),
-            "tool_name": _get("tool_name"),
-            "title": _get("title"),
-            "description": _get("description"),
-            "action": _get("action"),
-            "operation": _get("operation"),
-            "parameters": _get("parameters"),
-            "user_input": _get("user_input"),
-            "extra": approval.extra,
-            "created_at": _get("created_at"),
-            "expires_at": _get("expires_at"),
-            "timestamp": time.time(),
-        }
-        if cross_module_id:
-            payload["cross_module_id"] = cross_module_id
-        if extra:
-            payload.update(extra)
-        # chat_session_id 顶层注入：仅供快照/恢复链路还原审批归属会话。
-        # 注意：WS 事件路由不经过本字段——broadcast scope 的 extra_fields 不含
-        # chat_session_id；chat 审批（含子代理）的 session 频道由归属逻辑保证
-        # （审批创建时 source_id 写入根会话 ID，见
-        # langgraph_adapter._create_approvals_from_interrupts 的 root_session_id 兜底链）。
-        if approval.chat_session_id:
-            payload.setdefault("chat_session_id", approval.chat_session_id)
-        # 顶层提取 message_id / graph_interrupt_id / tool_config 展开（setdefault 语义）
-        # message_id 可选：chat/deep_research 模块携带用于前端路由，learning 模块无 chat message 可不传
-        if approval_extra.get("message_id") is not None:
-            payload.setdefault("message_id", approval_extra["message_id"])
-        # 批量审批场景下，前端需要 graph_interrupt_id 来收集同一批次的 sibling approvals
-        if approval_extra.get("graph_interrupt_id"):
-            payload.setdefault("graph_interrupt_id", approval_extra["graph_interrupt_id"])
-        if tool_config.get("selected_tools") is not None:
-            payload.setdefault("selected_tools", tool_config["selected_tools"])
-        if tool_config.get("tool_tier"):
-            payload.setdefault("tool_tier", tool_config["tool_tier"])
-        return payload
 
     # ── tool：工具调用事件统一参数 ──
     if scope == "tool":
@@ -271,7 +195,7 @@ def build_approval_payload(
         # 透传 extra 中的 message_id（前端依赖此字段精确定位消息）
         if approval_extra.get("message_id") is not None:
             sync_fields["message_id"] = approval_extra["message_id"]
-        # 透传 extra 中的 risk_level（统一风险等级字段，优先于 danger_level）
+        # 透传 extra 中的 risk_level（唯一权威风险等级字段）
         if approval_extra.get("risk_level"):
             sync_fields["risk_level"] = approval_extra["risk_level"]
         # 补齐缺失字段（Task 2.2）：子 agent 嵌套层级 + tool_config 展开，
@@ -305,7 +229,7 @@ def build_approval_payload(
         extra_fields["message_id"] = approval_extra["message_id"]
     if approval_extra.get("graph_interrupt_id"):
         extra_fields["graph_interrupt_id"] = approval_extra["graph_interrupt_id"]
-    # risk_level 透传（新标准风险等级，优先于 danger_level，前端 ToolCallCard 显示高危红名）
+    # risk_level 透传（唯一权威风险等级，前端 ToolCallCard 显示高危红名）
     if approval_extra.get("risk_level"):
         extra_fields["risk_level"] = approval_extra["risk_level"]
     # seq 透传：从 ToolCallContext 读取（register 唯一分配点），统一经
@@ -738,9 +662,7 @@ async def _broadcast_approval_changed_async(approval: Approval, state: str, extr
 
 
 def _extract_risk_level(approval: Approval) -> RiskLevel:
-    """从 Approval.extra 提取风险等级（回退到 danger_level 映射）。"""
-    from Django_xm.common.risk_levels import from_danger_level
-
+    """从 Approval.extra 提取风险等级；缺失或非法时按 CONTROLLED（安全第一）。"""
     approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
     risk_level_str = approval_extra.get("risk_level")
     if risk_level_str:
@@ -748,8 +670,7 @@ def _extract_risk_level(approval: Approval) -> RiskLevel:
             return RiskLevel(risk_level_str)
         except ValueError:
             pass
-    # 回退：从 danger_level 映射
-    return from_danger_level(approval.danger_level or "medium")
+    return RiskLevel.CONTROLLED
 
 
 def _approval_created_timestamp(approval: Approval) -> float | None:
@@ -825,14 +746,6 @@ def persist_and_broadcast(
     中对终态调用，导致前端 loadSessionDetail 兜底时拿到陈旧 pending 状态而非 waiting。
     修复后：replay 未覆盖的时间窗口内，前端通过 snapshot API 也能拿到正确的中间态。
     """
-    is_terminal = state in (Approval.State.APPROVED, Approval.State.REJECTED, Approval.State.TIMEOUT)
-
-    if is_terminal:
-        payload = build_approval_payload(approval, state, "persist", extra)
-        persist_approval_processed(approval.interrupt_id, payload)
-    else:
-        persist_approval_state(approval.interrupt_id, state)
-
     # 审批事件广播（统一入口）
     _broadcast_approval_changed(approval, state, extra)
 
@@ -951,7 +864,7 @@ def _apply_sync_fields_to_approval(tc: dict, sync_fields: dict[str, Any]) -> boo
 def sync_approval_state_to_chat_message(approval: Approval, state: str) -> bool:
     """同步审批完整字段到关联 ChatMessage.tool_calls 的 approval。
 
-    根本性修复（V1/V2）：除 state 外，同步 title/description/operation/danger_level/
+    根本性修复（V1/V2）：除 state 外，同步 title/description/operation/
     parameters/tool_name/action/user_input 等 UI 字段，确保前端刷新后
     loadSessionDetail 能拿到完整数据，UI 元素不再缺失。
 
@@ -1149,14 +1062,6 @@ async def persist_and_broadcast_async(approval: Approval, state: str, extra: dic
     与主 loop 事件失去全局顺序。仅 ORM 段（ChatMessage 同步）经
     sync_to_async 局部包装。其余步骤与同步版逐字对齐属有意保留的双实现。
     """
-    is_terminal = state in (Approval.State.APPROVED, Approval.State.REJECTED, Approval.State.TIMEOUT)
-
-    if is_terminal:
-        payload = build_approval_payload(approval, state, "persist", extra)
-        persist_approval_processed(approval.interrupt_id, payload)
-    else:
-        persist_approval_state(approval.interrupt_id, state)
-
     await _broadcast_approval_changed_async(approval, state, extra)
 
     # 工具调用事件联动（与同步版一致）
@@ -1219,7 +1124,7 @@ def release_lock(lock_key: str):
 
 # ApprovalMiddleware 创建的审批请求中需要透传到 Approval.extra 的字段。
 # 这些字段不在 Approval 模型字段中，但前端 / 事件 payload 需要它们做展示和审计。
-# risk_level: 风险等级（safe/controlled/high，新标准，优先于 danger_level）
+# risk_level: 风险等级（safe/controlled/high，唯一权威）
 # parent_tool_call_id/depth/agent_name/agent_path: 子 agent 嵌套层级（Phase E3）
 _EXTRA_PASSTHROUGH_FIELDS = (
     "risk_level",
@@ -1426,7 +1331,6 @@ def create_approval_record(
             "description": approval_data.get("description", ""),
             "action": approval_data.get("action", Approval.ACTION_CONFIRM),
             "operation": approval_data.get("operation", ""),
-            "danger_level": approval_data.get("danger_level", "medium"),
             "parameters": approval_data.get("parameters", {}),
             "state": Approval.State.PENDING,
             "user_input": None,
@@ -1444,20 +1348,15 @@ def create_approval_record(
 
 
 async def broadcast_approval_pending(approval: Approval) -> None:
-    """PENDING 阶段 Redis 侧收尾（网络调用，必须在 DB 提交后执行）。
+    """PENDING 阶段广播收尾（网络调用，必须在 DB 提交后执行）。
 
     从 request_approval_async 拆出（REL-04：批量创建事务内禁止网络调用，
     发布/广播移到事务提交后逐条执行）：
-    - persist_approval_pending 写入 approval:pending:{source_id}（待处理列表），
-      与 persist_and_broadcast_async 内的 persist_approval_state
-      （approval:processed:{interrupt_id}）不同，两者职责互补，不可合并；
-    - 统一发布出口（与 persist_and_broadcast_async 其他调用方一致，消除双轨发布）：
-      PENDING 广播 + TOOL_CALL_WAITING 联动（问题 O/P）+ ChatMessage.tool_calls
-      中间态回写（Z1）+ metrics 采集，全部由统一出口完成。
-      覆盖 M16 复用 interrupt_id 重新发起审批场景。
+    统一发布出口（与 persist_and_broadcast_async 其他调用方一致，消除双轨发布）：
+    PENDING 广播 + TOOL_CALL_WAITING 联动（问题 O/P）+ ChatMessage.tool_calls
+    中间态回写（Z1）+ metrics 采集，全部由统一出口完成。
+    覆盖 M16 复用 interrupt_id 重新发起审批场景。
     """
-    pending_data = build_approval_payload(approval, Approval.State.PENDING, "persist")
-    persist_approval_pending(approval.source_id, pending_data)
     await persist_and_broadcast_async(approval, Approval.State.PENDING)
     logger.info(
         f"[ApprovalService] 异步发起审批: source={approval.source}, source_id={approval.source_id}, "

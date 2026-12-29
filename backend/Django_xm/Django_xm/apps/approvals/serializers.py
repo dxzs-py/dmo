@@ -25,7 +25,6 @@ _PROTECTED_APPROVAL_FIELDS = frozenset(
         "description",
         "action",
         "operation",
-        "danger_level",
         "parameters",
         "state",
         "approved_by",

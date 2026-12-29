@@ -40,7 +40,6 @@ def _load_approval_history_from_db(task_id: str) -> list[dict]:
                 "title": approval.title or "",
                 "description": approval.description or "",
                 "operation": approval.operation or "",
-                "danger_level": approval.danger_level or "medium",
                 "action": approval.action or "confirm",
                 "parameters": approval.parameters or {},
                 "state": approval.state,

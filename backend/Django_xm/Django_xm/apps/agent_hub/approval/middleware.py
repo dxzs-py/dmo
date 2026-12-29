@@ -928,7 +928,6 @@ class ApprovalMiddleware(AgentMiddleware):
                 "title": policy.build_title(args),
                 "description": policy.build_description(args),
                 "operation": policy.build_operation_desc(args),
-                "danger_level": policy.assess_danger(args),
                 "risk_level": risk_level.value,  # 透传 RiskLevel 到前端/DB
                 "args": args,
             }
@@ -1001,7 +1000,6 @@ class ApprovalMiddleware(AgentMiddleware):
             logger.info(
                 f"[ApprovalMiddleware] 需要审批: tool={tool_name}, "
                 f"operation={request['operation'][:80]}, "
-                f"danger={request['danger_level']}, "
                 f"risk_level={risk_level.value}, tc_id={tc_id}, "
                 f"graph_interrupt_id={graph_interrupt_id}"
             )

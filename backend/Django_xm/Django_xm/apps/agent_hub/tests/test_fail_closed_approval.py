@@ -69,9 +69,6 @@ class TestUnregisteredToolPolicy(unittest.TestCase):
         )
         self.assertEqual(result, RiskLevel.CONTROLLED)
 
-    def test_danger_level_medium(self):
-        self.assertEqual(self.policy.assess_danger({}), "medium")
-
 
 class TestDefaultPolicyRegistry(unittest.TestCase):
     """2.1：默认注册表覆盖白名单与 todo_write。"""
