@@ -34,6 +34,7 @@ EVENT_STATUS_MAP: dict[str, str] = {
     "tool_call_failed": "failed",
     "tool_call_timeout": "timeout",
     "tool_call_rejected": "rejected",
+    "tool_call_cancelled": "cancelled",
 }
 
 # 审批状态 / 工具内部状态 → 展示 status（唯一权威）。
@@ -51,6 +52,7 @@ STATE_TO_STATUS: dict[str, str] = {
     "approved": "completed",
     "rejected": "rejected",
     "timeout": "timeout",
+    "cancelled": "cancelled",
     # 工具内部状态（tool_info.state）
     "input-available": "pending",
     "output-available": "completed",

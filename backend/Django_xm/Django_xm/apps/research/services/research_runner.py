@@ -160,6 +160,8 @@ async def execute_research_async(
                 # 深度研究为同步 fan-out/fan-in 编排域：禁用 agent 级后台任务，
                 # 子代理经 spawn 继承该配置。
                 "enable_background_tasks": False,
+                # 研究工作区根目录：spawn 子代理时挂载同目录 FilesystemMiddleware
+                "research_work_dir": getattr(agent, "work_dir", None) or "",
                 # 任务级沙箱开关：shell 工具经 config.configurable 读取后路由 HIGH 级命令
                 "enable_sandbox": bool(enable_sandbox),
             }

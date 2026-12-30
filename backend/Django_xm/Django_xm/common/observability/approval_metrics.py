@@ -47,6 +47,7 @@ _TOTAL_CREATED = f"{_METRICS_PREFIX}total:created"
 _TOTAL_APPROVED = f"{_METRICS_PREFIX}total:approved"
 _TOTAL_REJECTED = f"{_METRICS_PREFIX}total:rejected"
 _TOTAL_TIMEOUT = f"{_METRICS_PREFIX}total:timeout"
+_TOTAL_CANCELLED = f"{_METRICS_PREFIX}total:cancelled"
 _TOTAL_AUTO_APPROVED = f"{_METRICS_PREFIX}total:auto_approved"
 _RISK_KEY = {
     RiskLevel.SAFE: f"{_METRICS_PREFIX}risk:safe",
@@ -161,6 +162,13 @@ class ApprovalMetrics:
         if created_at is not None:
             self._record_latency(created_at)
 
+    def on_cancelled(self, created_at: float | None = None) -> None:
+        """审批因会话/任务取消而终止时累加指标。"""
+        _safe_incr(_TOTAL_CANCELLED)
+        _safe_decr(_PENDING_KEY)
+        if created_at is not None:
+            self._record_latency(created_at)
+
     def on_sandbox_result(self, success: bool) -> None:
         """沙箱执行结果累加（Phase D 集成点）。"""
         if success:
@@ -271,6 +279,7 @@ class ApprovalMetrics:
         total_approved = _safe_get(_TOTAL_APPROVED)
         total_rejected = _safe_get(_TOTAL_REJECTED)
         total_timeout = _safe_get(_TOTAL_TIMEOUT)
+        total_cancelled = _safe_get(_TOTAL_CANCELLED)
         total_auto_approved = _safe_get(_TOTAL_AUTO_APPROVED)
         sandbox_success = _safe_get(_SANDBOX_SUCCESS)
         sandbox_failure = _safe_get(_SANDBOX_FAILURE)
@@ -300,6 +309,7 @@ class ApprovalMetrics:
                 "approved": total_approved,
                 "rejected": total_rejected,
                 "timeout": total_timeout,
+                "cancelled": total_cancelled,
                 "auto_approved": total_auto_approved,
             },
             "risk_distribution": {

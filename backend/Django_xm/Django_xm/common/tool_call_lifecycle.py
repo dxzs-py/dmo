@@ -107,6 +107,11 @@ _VALID_TRANSITIONS: dict[EventType, set[EventType | None]] = {
         EventType.TOOL_CALL_PENDING,
         EventType.TOOL_CALL_WAITING,
     },
+    EventType.TOOL_CALL_CANCELLED: {
+        None,
+        EventType.TOOL_CALL_PENDING,
+        EventType.TOOL_CALL_WAITING,
+    },
 }
 
 

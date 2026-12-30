@@ -30,6 +30,7 @@ class Approval(models.Model):
         APPROVED = "approved", "Approved"
         REJECTED = "rejected", "Rejected"
         TIMEOUT = "timeout", "Timeout"
+        CANCELLED = "cancelled", "Cancelled"
 
     # 审批动作（字段无 choices，仅默认值常量）
     ACTION_CONFIRM = "confirm"

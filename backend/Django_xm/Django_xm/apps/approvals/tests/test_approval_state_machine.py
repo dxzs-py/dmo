@@ -39,6 +39,7 @@ from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.services import approval_gateway, approval_lifecycle, approval_service
 from Django_xm.apps.approvals.services.approval_service import (
     build_approval_extra,
+    cancel_approval,
     complete_approval,
     resume_approval,
     timeout_approval,
@@ -661,8 +662,73 @@ class FinalizeOneTerminalToolEventTests(TestCase):
         self.publish_timeout_mock.assert_called_once_with(approval)
         self.publish_rejected_mock.assert_not_called()
 
+    def test_cancelled_finalize_publishes_cancelled_event(self) -> None:
+        approval = _make_approval("call_f4", graph_interrupt_id="gid-f4")
+        with mock.patch.object(approval_lifecycle, "publish_tool_call_cancelled_event") as cancel_mock:
+            approval_lifecycle.service._finalize_one(approval, Approval.State.CANCELLED)
+        cancel_mock.assert_called_once_with(approval)
+        self.publish_timeout_mock.assert_not_called()
+        self.publish_rejected_mock.assert_not_called()
+
     def test_approved_finalize_publishes_no_tool_event(self) -> None:
         approval = _make_approval("call_f3", graph_interrupt_id="gid-f3")
         approval_lifecycle.service._finalize_one(approval, Approval.State.APPROVED)
         self.publish_timeout_mock.assert_not_called()
         self.publish_rejected_mock.assert_not_called()
+
+
+class CancelApprovalTests(TestCase):
+    """cancel_approval：用户取消会话/任务时未决审批落 CANCELLED（非 TIMEOUT）。"""
+
+    def setUp(self) -> None:
+        patchers = [
+            mock.patch.object(approval_service, "_acquire_lock", return_value=True),
+            mock.patch.object(approval_service, "release_lock"),
+            mock.patch.object(approval_service, "persist_and_broadcast"),
+            mock.patch.object(approval_service, "publish_tool_call_cancelled_event"),
+            mock.patch.object(approval_service, "publish_tool_call_timeout_event"),
+            mock.patch.object(approval_service, "sync_approval_state_to_research_task"),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        self.persist_mock = approval_service.persist_and_broadcast
+        self.publish_cancel_mock = approval_service.publish_tool_call_cancelled_event
+        self.publish_timeout_mock = approval_service.publish_tool_call_timeout_event
+        self.release_lock_mock = approval_service.release_lock
+
+    def test_pending_cancelled_with_cancel_events_and_no_timeout(self) -> None:
+        approval = _make_approval("call_c1", graph_interrupt_id="gid-c1")
+        self.assertTrue(cancel_approval("call_c1"))
+
+        approval.refresh_from_db()
+        self.assertEqual(approval.state, Approval.State.CANCELLED)
+        self.assertIsNotNone(approval.resolved_at)
+        self.persist_mock.assert_called_once_with(
+            approval, Approval.State.CANCELLED, extra={"cancelled": True}
+        )
+        self.publish_cancel_mock.assert_called_once_with(approval)
+        self.publish_timeout_mock.assert_not_called()
+        self.release_lock_mock.assert_called_once_with("gid-c1")
+
+    def test_waiting_cancelled_and_temp_keys_cleaned(self) -> None:
+        approval = _make_approval(
+            "call_c2",
+            state=Approval.State.WAITING,
+            extra={"graph_interrupt_id": "gid-c2", "_approved": True, "_resume_value": True},
+        )
+        self.assertTrue(cancel_approval("call_c2"))
+
+        approval.refresh_from_db()
+        self.assertEqual(approval.state, Approval.State.CANCELLED)
+        self.assertNotIn("_approved", approval.extra)
+        self.assertNotIn("_resume_value", approval.extra)
+
+    def test_non_pending_is_idempotent_skipped(self) -> None:
+        approval = _make_approval("call_c3", state=Approval.State.APPROVED)
+        self.assertFalse(cancel_approval("call_c3"))
+
+        approval.refresh_from_db()
+        self.assertEqual(approval.state, Approval.State.APPROVED)
+        self.persist_mock.assert_not_called()
+        self.publish_cancel_mock.assert_not_called()

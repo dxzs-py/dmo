@@ -83,8 +83,8 @@ export const createRestoreActions = (ctx) => {
     const state = approvalData.state || 'pending'
     const effectiveSessionId = sessionId || null
 
-    // 已处理/超时的审批：不加入 pendingApprovals（不需要用户操作），但更新 UI 状态
-    if (state === 'timeout' || state === 'approved' || state === 'rejected') {
+    // 已处理/超时/取消的审批：不加入 pendingApprovals（不需要用户操作），但更新 UI 状态
+    if (state === 'timeout' || state === 'approved' || state === 'rejected' || state === 'cancelled') {
       logger.info(`[ApprovalStore] restoreFromSSEHistory: 审批已终态(${state}), 更新 UI: ${toolCallId}`)
       if (effectiveSessionId) {
         const sessionStore = useSessionStore()

@@ -22,6 +22,7 @@ export const TOOL_STATUS_TEXT = {
   'running': '执行中',
   'waiting': '待审批',
   'timeout': '已超时',
+  'cancelled': '已取消',
   'pending': '等待中',
   // —— ChatRightPanel 超出 7 态的补充键 ——
   'input-available': '等待中',
@@ -44,6 +45,7 @@ export const TOOL_STATUS_TAG_TYPE = {
   'running': 'warning',
   'waiting': 'info',
   'timeout': 'danger',
+  'cancelled': 'info',
   'pending': 'info',
   // —— ChatRightPanel 超出 7 态的补充键 ——
   'input-available': 'warning',

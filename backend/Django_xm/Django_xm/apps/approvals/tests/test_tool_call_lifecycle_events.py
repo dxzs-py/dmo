@@ -121,6 +121,40 @@ class ToolCallLifecycleEventPublishTests(TestCase):
         )
 
 
+class AsyncApprovalToolEventTests(TestCase):
+    """异步审批路径必须 await transition_async（避免子代理线程关闭导致 fire-and-forget 丢失）。"""
+
+    def test_persist_and_broadcast_async_awaits_transition_async(self) -> None:
+        from asgiref.sync import async_to_sync
+
+        approval = _make_tool_approval("tc-async-waiting")
+        with (
+            mock.patch.object(
+                approval_service, "_broadcast_approval_changed_async", new=mock.AsyncMock()
+            ),
+            mock.patch.object(
+                approval_service, "_sync_approval_state_to_chat_message_async", new=mock.AsyncMock()
+            ),
+            mock.patch.object(approval_service, "_record_metrics_for_state"),
+            mock.patch.object(
+                approval_service,
+                "_register_tool_call_lifecycle_context",
+                return_value="tc-async-waiting",
+            ),
+            mock.patch.object(
+                approval_service.service, "transition_async", new=mock.AsyncMock()
+            ) as transition_async,
+            mock.patch.object(approval_service.service, "transition") as transition_sync,
+        ):
+            async_to_sync(approval_service.persist_and_broadcast_async)(
+                approval, Approval.State.PENDING
+            )
+
+        transition_async.assert_awaited_once()
+        self.assertEqual(transition_async.await_args.args[1], EventType.TOOL_CALL_WAITING)
+        transition_sync.assert_not_called()
+
+
 class ToolCallLifecycleEventErrorHandlingTests(TestCase):
     """异常语义锁定（try 块内路径）：PayloadValidationError 上抛、其余异常吞掉。
 

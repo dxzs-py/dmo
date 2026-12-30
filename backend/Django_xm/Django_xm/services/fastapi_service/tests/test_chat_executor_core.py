@@ -40,6 +40,7 @@ _CHECKPOINTER = "Django_xm.apps.ai_engine.services.checkpointer_factory.release_
 _CHAT_MESSAGE_OBJECTS = "Django_xm.apps.chat.models.ChatMessage.objects"
 # B4 配套：终态收尾遗留审批批次（函数内 import，patch 在源模块命名空间）
 _ABANDON = "Django_xm.apps.approvals.services.approval_batch.abandon_session_pending_approvals"
+_CANCEL = "Django_xm.apps.approvals.services.approval_batch.cancel_session_pending_approvals"
 
 
 def _make_executor():
@@ -78,6 +79,7 @@ def _run_session(exc: Exception | None, persist_ok: bool = True, *, use_real_per
         stack.enter_context(patch(_CHECKPOINTER, new_callable=AsyncMock))
         mock_objects = stack.enter_context(patch(_CHAT_MESSAGE_OBJECTS))
         stack.enter_context(patch(_ABANDON, return_value=0))
+        stack.enter_context(patch(_CANCEL, return_value=0))
 
         mock_objects.filter.return_value.first.return_value = None
         if exc is not None:

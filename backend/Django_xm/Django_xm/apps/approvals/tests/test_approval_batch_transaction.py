@@ -35,6 +35,7 @@ from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.services import approval_service
 from Django_xm.apps.approvals.services.approval_batch import (
     abandon_session_pending_approvals,
+    cancel_session_pending_approvals,
     create_approvals_for_interrupts,
 )
 
@@ -294,4 +295,50 @@ class CreateApprovalsTransactionTests(TransactionTestCase):
             self.assertEqual(
                 {c.args[0] for c in timeout_mock.call_args_list},
                 {"int-main-pending", "int-sub-pending"},
+            )
+
+    def test_cancel_session_collects_pending_and_waiting_with_subagent_filter(self):
+        """取消收尾：PENDING + WAITING 均纳入，默认排除子代理审批。"""
+        Approval.objects.create(
+            interrupt_id="int-cancel-pending",
+            source=Approval.Source.CHAT,
+            source_id="sess-cancel",
+            tool_name="shell_exec",
+            state=Approval.State.PENDING,
+            extra={"graph_interrupt_id": "g-c1"},
+        )
+        Approval.objects.create(
+            interrupt_id="int-cancel-waiting",
+            source=Approval.Source.CHAT,
+            source_id="sess-cancel",
+            tool_name="shell_exec",
+            state=Approval.State.WAITING,
+            extra={"graph_interrupt_id": "g-c2"},
+        )
+        Approval.objects.create(
+            interrupt_id="int-cancel-sub",
+            source=Approval.Source.CHAT,
+            source_id="sess-cancel",
+            tool_name="shell_exec",
+            state=Approval.State.PENDING,
+            extra={"graph_interrupt_id": "g-c3", "subagent_thread_id": "subagent_x"},
+        )
+        with mock.patch(f"{_AS_MODULE}.cancel_approval", return_value=True) as cancel_mock:
+            count = cancel_session_pending_approvals(Approval.Source.CHAT, "sess-cancel")
+            self.assertEqual(count, 2)
+            self.assertEqual(
+                {c.args[0] for c in cancel_mock.call_args_list},
+                {"int-cancel-pending", "int-cancel-waiting"},
+            )
+
+            cancel_mock.reset_mock()
+            count_all = cancel_session_pending_approvals(
+                Approval.Source.CHAT,
+                "sess-cancel",
+                include_subagent_approvals=True,
+            )
+            self.assertEqual(count_all, 3)
+            self.assertEqual(
+                {c.args[0] for c in cancel_mock.call_args_list},
+                {"int-cancel-pending", "int-cancel-waiting", "int-cancel-sub"},
             )

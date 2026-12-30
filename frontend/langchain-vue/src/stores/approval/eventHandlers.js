@@ -61,6 +61,12 @@ export const createEventHandlers = (ctx) => {
     const { source = 'chat', sessionId, taskId, isReplay = false } = options
     const eventType = data.type || data.state
 
+    // 审批因会话/任务取消而终止（非超时）
+    if (eventType === 'approval_cancelled' || data.state === 'cancelled') {
+      _handleCancelled(data, source, sessionId, taskId)
+      return
+    }
+
     // 审批超时
     if (eventType === 'approval_timeout' || data.state === 'timeout') {
       _handleTimeout(data, source, sessionId, isReplay)
@@ -150,6 +156,36 @@ export const createEventHandlers = (ctx) => {
       getResearchStore()
         .then((rs) => rs.setApprovalToToolCall(effectiveTaskId, toolCallId, approvalData))
         .catch((e) => logger.warn('[ApprovalStore] 同步 researchStore 审批数据失败:', e))
+    }
+  }
+
+  /**
+   * 审批取消处理（会话/任务被用户取消或停止）
+   *
+   * 与超时的关键差异：不追加超时提示、不弹超时告警、不触发超时恢复流；
+   * 仅移除待审批条目并把 approval.state 同步为 cancelled（工具卡显示"已取消"）。
+   */
+  const _handleCancelled = (data, source, sessionId, taskId) => {
+    const sessionStore = useSessionStore()
+    const toolCallId = getInterruptId(data)
+    if (!toolCallId) return
+
+    const existingEntry = pendingApprovals.value.get(toolCallId)
+    const effectiveSessionId = resolveEffectiveSessionId(sessionId, source, existingEntry, sessionStore)
+    const effectiveTaskId = data.taskId || taskId || existingEntry?.taskId || null
+
+    if (existingEntry) {
+      pendingApprovals.value.delete(toolCallId)
+    }
+
+    if (effectiveSessionId) {
+      sessionStore.updateToolCallApprovalState(effectiveSessionId, toolCallId, 'cancelled')
+      sessionStore.setApprovalToLastMessage(effectiveSessionId, { ...data, state: 'cancelled' })
+      sessionStore.syncLastMessageToBackend(effectiveSessionId).catch(() => {})
+    } else if (effectiveTaskId) {
+      getResearchStore()
+        .then((rs) => rs.updateToolCallApprovalState(effectiveTaskId, toolCallId, 'cancelled'))
+        .catch((e) => logger.warn('[ApprovalStore] 同步 researchStore cancelled 失败:', e))
     }
   }
 

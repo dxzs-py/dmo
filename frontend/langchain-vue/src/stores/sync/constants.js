@@ -16,6 +16,7 @@ export const TOOL_CALL_STATUS_MAP = {
   tool_call_completed: ToolCallStatus.COMPLETED,
   tool_call_failed: ToolCallStatus.FAILED,
   tool_call_timeout: ToolCallStatus.TIMEOUT,
+  tool_call_cancelled: ToolCallStatus.CANCELLED,
 }
 
 /** 审批事件类型 → ApprovalState 映射 */
@@ -26,6 +27,7 @@ export const APPROVAL_STATE_MAP = {
   approval_approved: ApprovalState.APPROVED,
   approval_rejected: ApprovalState.REJECTED,
   approval_timeout: ApprovalState.TIMEOUT,
+  approval_cancelled: ApprovalState.CANCELLED,
 }
 
 /** 工具调用结果事件集合（映射到 updateOrAddToolResult 路径）

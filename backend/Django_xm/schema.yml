@@ -1914,6 +1914,8 @@ components:
           title: 推理
         subagent_contents:
           readOnly: true
+        background_tasks:
+          readOnly: true
         suggestions:
           title: 建议问题
         versions:
@@ -1976,6 +1978,7 @@ components:
       required:
       - attachment_ids
       - attachments
+      - background_tasks
       - created_at
       - id
       - research_task_deleted
@@ -2313,6 +2316,8 @@ components:
         reasoning:
           title: 推理
         subagent_contents:
+          readOnly: true
+        background_tasks:
           readOnly: true
         suggestions:
           title: 建议问题

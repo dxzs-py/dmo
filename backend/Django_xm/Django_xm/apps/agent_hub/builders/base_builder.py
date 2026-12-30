@@ -42,7 +42,25 @@ class BaseAgentBuilder:
             tools = wrap_background_capable_tools(tools)
         else:
             tools = strip_background_task_tools(tools)
+        research_work_dir = getattr(config, "research_work_dir", None)
+        if research_work_dir:
+            from Django_xm.apps.agent_hub.builders._common import strip_research_fs_conflict_tools
+
+            tools = strip_research_fs_conflict_tools(tools)
         middleware_stack = build_middleware(config)
+
+        # 深度研究子代理：挂载与主 agent 同根目录的 deepagents 文件工具中间件
+        # （write_file/read_file/edit_file/ls/glob/grep，虚拟路径 /notes/、/reports/ 等）。
+        if research_work_dir:
+            from deepagents.backends import FilesystemBackend
+            from deepagents.middleware.filesystem import FilesystemMiddleware
+
+            if not any(isinstance(m, FilesystemMiddleware) for m in middleware_stack):
+                middleware_stack.append(
+                    FilesystemMiddleware(
+                        backend=FilesystemBackend(root_dir=research_work_dir, virtual_mode=True)
+                    )
+                )
 
         # Skill paths 条件激活（B4，仅 chat/主 agent；子代理无需重复匹配）
         if not getattr(config, "name", None) and tools:
@@ -121,6 +139,13 @@ class BaseAgentBuilder:
         system_prompt = await self._build_system_prompt(config, tools=tools, middleware_stack=middleware_stack)
         if config.system_prompt:
             system_prompt = f"{system_prompt}\n\n---\n\n{config.system_prompt}"
+        if research_work_dir:
+            system_prompt += (
+                "\n\n## 研究工作区文件工具\n"
+                "当前是深度研究子代理，工作区文件操作必须使用 write_file / read_file / edit_file / "
+                "ls / glob / grep（虚拟路径如 /notes/xxx.md、/reports/xxx.md、/plans/xxx.md）；"
+                "不要调用 fs_write_file / fs_read_file 等 chat 文件系统工具。"
+            )
 
         from langchain.agents import create_agent
 

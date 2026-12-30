@@ -137,6 +137,7 @@ class SpawnSubAgentTool(BaseTool):
             model_name = configurable.get("model_name")
             store = configurable.get("store")
             enable_background_tasks = bool(configurable.get("enable_background_tasks", True))
+            research_work_dir = configurable.get("research_work_dir") or None
 
             # 工具集：继承父 agent 全部工具 + 注册表专用工具 + 显式 tools（去重）。
             # spawn/wait 一并继承以支持嵌套子代理（深度上限由 _resolve_depth 兜底，
@@ -176,6 +177,8 @@ class SpawnSubAgentTool(BaseTool):
                 enable_deep_thinking=enable_deep_thinking,
                 # 后台能力按执行域继承：chat 开启，深度研究关闭
                 enable_background_tasks=enable_background_tasks,
+                # 研究工作区根目录：深度研究子代理挂载同目录文件工具
+                research_work_dir=research_work_dir,
             )
 
             runtime = get_subagent_runtime()

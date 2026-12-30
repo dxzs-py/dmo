@@ -84,6 +84,7 @@ watch(() => props.status, (newStatus) => {
     || newStatus === ToolCallStatus.FAILED
     || newStatus === ToolCallStatus.REJECTED
     || newStatus === ToolCallStatus.TIMEOUT
+    || newStatus === ToolCallStatus.CANCELLED
   if (terminal) {
     isExpanded.value = false
   } else if (newStatus === ToolCallStatus.WAITING || newStatus === ToolCallStatus.RUNNING) {
@@ -116,6 +117,7 @@ const statusIcon = computed(() => {
     case 'waiting':
       return ArrowRight
     case 'timeout':
+    case 'cancelled':
       return Close
     default:
       return ArrowRight
@@ -218,6 +220,7 @@ const shouldShowOutput = computed(() => {
     || status === ToolCallStatus.FAILED
     || status === ToolCallStatus.REJECTED
     || status === ToolCallStatus.TIMEOUT
+    || status === ToolCallStatus.CANCELLED
 })
 
 // 审批相关
@@ -247,7 +250,8 @@ const isWaitingForSiblings = computed(() => {
   if (props.status === ToolCallStatus.COMPLETED
     || props.status === ToolCallStatus.FAILED
     || props.status === ToolCallStatus.REJECTED
-    || props.status === ToolCallStatus.TIMEOUT) return false
+    || props.status === ToolCallStatus.TIMEOUT
+    || props.status === ToolCallStatus.CANCELLED) return false
   return true
 })
 
@@ -445,9 +449,9 @@ const summaryLine = computed(() =>
               </li>
             </ul>
           </div>
-          <!-- 拒绝/超时且无结果数据时给出占位反馈，保证输出结果区域不消失 -->
-          <pre v-else-if="status === ToolCallStatus.REJECTED || status === ToolCallStatus.TIMEOUT" class="section-content section-content--rejected-feedback">
-{{ status === ToolCallStatus.REJECTED ? '已拒绝执行该工具，Agent 将调整策略继续' : '该工具审批超时，未执行' }}
+          <!-- 拒绝/超时/取消且无结果数据时给出占位反馈，保证输出结果区域不消失 -->
+          <pre v-else-if="status === ToolCallStatus.REJECTED || status === ToolCallStatus.TIMEOUT || status === ToolCallStatus.CANCELLED" class="section-content section-content--rejected-feedback">
+{{ status === ToolCallStatus.REJECTED ? '已拒绝执行该工具，Agent 将调整策略继续' : status === ToolCallStatus.CANCELLED ? '任务已取消，该工具未执行' : '该工具审批超时，未执行' }}
           </pre>
         </div>
 

@@ -78,6 +78,7 @@ function _approvalStatePriority(state) {
     case 'approved': return 2
     case 'rejected': return 2
     case 'timeout': return 2
+    case 'cancelled': return 2
     case 'completed': return 2
     default: return 0
   }

@@ -353,6 +353,8 @@ def enrich_tool_calls_with_approvals(tool_calls, session_id, approval_index=None
             tc["status"] = "timeout"
         elif _target_status == "rejected" and tc_status in (None, "", "pending", "waiting"):
             tc["status"] = "rejected"
+        elif _target_status == "cancelled" and tc_status not in ("completed", "failed"):
+            tc["status"] = "cancelled"
 
     # 补全 approval_index 中存在但 tool_calls 中缺失的 tool_call 项
     # 场景：ChatResume 尚未保存新 tool_calls 时序问题导致 tool_call_id 缺失，

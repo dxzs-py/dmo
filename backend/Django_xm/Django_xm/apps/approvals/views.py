@@ -152,6 +152,7 @@ def _check_batch_and_route(
                 Approval.State.APPROVED,
                 Approval.State.REJECTED,
                 Approval.State.TIMEOUT,
+                Approval.State.CANCELLED,
             ]
         )
 

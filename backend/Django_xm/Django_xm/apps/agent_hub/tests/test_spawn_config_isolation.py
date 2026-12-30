@@ -187,9 +187,10 @@ class SpawnConfigIsolationTests(SimpleTestCase):
 
     def test_research_domain_disables_background_and_requires_wait(self):
         captured, content = self._spawn_with_captured_config(
-            {"enable_background_tasks": False}
+            {"enable_background_tasks": False, "research_work_dir": "/tmp/research_ws"}
         )
         self.assertFalse(captured["enable_background_tasks"])
+        self.assertEqual(captured["research_work_dir"], "/tmp/research_ws")
         tool_names = [getattr(t, "name", "") for t in captured["tools"]]
         self.assertNotIn("list_background_tasks", tool_names)
         self.assertIn("wait_for_subagent", content)

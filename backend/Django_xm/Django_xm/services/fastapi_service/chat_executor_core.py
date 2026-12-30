@@ -213,13 +213,22 @@ async def run_chat_session(executor, params: dict) -> None:
                 from Django_xm.apps.approvals.models import Approval
                 from Django_xm.apps.approvals.services.approval_batch import (
                     abandon_session_pending_approvals,
+                    cancel_session_pending_approvals,
                 )
 
-                await sync_to_async(abandon_session_pending_approvals)(
-                    Approval.Source.CHAT,
-                    session_id,
-                    include_subagent_approvals=stopped,
-                )
+                if stopped:
+                    # 用户主动停止：未决审批落 CANCELLED（前端显示"已取消"）
+                    await sync_to_async(cancel_session_pending_approvals)(
+                        Approval.Source.CHAT,
+                        session_id,
+                        include_subagent_approvals=True,
+                    )
+                else:
+                    await sync_to_async(abandon_session_pending_approvals)(
+                        Approval.Source.CHAT,
+                        session_id,
+                        include_subagent_approvals=False,
+                    )
             except Exception:
                 logger.warning(
                     f"[ChatExec] 终态收尾审批批次失败（不阻断）: session={session_id}",

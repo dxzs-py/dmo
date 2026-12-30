@@ -111,6 +111,10 @@ class AgentConfig:
     interrupt_on: dict[str, bool] | None = None
     backend_type: str = "filesystem"
     work_dir: str | None = None
+    # 深度研究子代理工作目录：设置后 BaseAgentBuilder 挂载 deepagents
+    # FilesystemMiddleware（write_file/read_file 等虚拟路径工具），与主 agent
+    # 共用同一 research workspace。
+    research_work_dir: str | None = None
     # ── deep_research 默认物料注入（环 3 破除，spec 任务 4.3）─────────────────
     # agent_hub builder 不再 import research.prompts（agent_hub → research 反向
     # 依赖边归零），业务默认值由组装方（research.services.agent_assembly）提供：

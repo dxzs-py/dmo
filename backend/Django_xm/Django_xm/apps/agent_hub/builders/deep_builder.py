@@ -240,14 +240,10 @@ class DeepAgentBuilder:
         # （按 用户·会话 分组，服务于代理模式），与深研任务目录语义不同。
         # 两套工具功能重复但路径语义不同，agent 可能调用错误的工具导致文件写入错误目录。
         # 解决方案：过滤 fs_* 工具，deepagents 内置工具已完全覆盖深研文件操作需求。
-        _CONFLICT_TOOL_NAMES = {
-            "fs_write_file",
-            "fs_read_file",
-            "fs_list_files",
-            "fs_search_files",
-        }
+        from Django_xm.apps.agent_hub.builders._common import strip_research_fs_conflict_tools
+
         original_count = len(tools)
-        tools = [t for t in tools if getattr(t, "name", "") not in _CONFLICT_TOOL_NAMES]
+        tools = strip_research_fs_conflict_tools(tools)
         filtered_count = original_count - len(tools)
         if filtered_count > 0:
             logger.info(
@@ -284,6 +280,14 @@ class DeepAgentBuilder:
         from Django_xm.apps.agent_hub.builders.middleware_utils import ensure_approval_middleware
 
         ensure_approval_middleware(middleware_stack)
+
+        # 深度研究主 agent 编排契约守卫：禁止未派发/未等待子代理直接结束。
+        from Django_xm.apps.agent_hub.builders.research_workflow_guard import (
+            ResearchWorkflowGuardMiddleware,
+        )
+
+        if not any(isinstance(m, ResearchWorkflowGuardMiddleware) for m in middleware_stack):
+            middleware_stack.append(ResearchWorkflowGuardMiddleware())
 
         # 子代理不再内联到 deepagents graph（废弃阻塞 task 工具），
         # 统一通过 spawn_sub_agent 工具经 SubAgentRuntime 派生（独立 thread + checkpoint）。

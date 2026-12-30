@@ -17,10 +17,10 @@
  *   - 前端本模块：防御层，处理事件乱序 / 丢失 / 快照校对
  *
  * 转换规则（对齐后端 _VALID_TRANSITIONS）：
- *   PENDING   → WAITING / RUNNING / COMPLETED / FAILED / TIMEOUT / REJECTED (+ self)
- *   WAITING   → RUNNING / COMPLETED / FAILED / TIMEOUT / REJECTED (+ self)
- *   RUNNING   → COMPLETED / FAILED / TIMEOUT (+ self)
- *   终态（COMPLETED / FAILED / TIMEOUT / REJECTED）→ 不可再转换
+ *   PENDING   → WAITING / RUNNING / COMPLETED / FAILED / TIMEOUT / REJECTED / CANCELLED (+ self)
+ *   WAITING   → RUNNING / COMPLETED / FAILED / TIMEOUT / REJECTED / CANCELLED (+ self)
+ *   RUNNING   → COMPLETED / FAILED / TIMEOUT / CANCELLED (+ self)
+ *   终态（COMPLETED / FAILED / TIMEOUT / REJECTED / CANCELLED）→ 不可再转换
  */
 
 import { ToolCallStatus, ApprovalState } from '../types/index.js'
@@ -70,6 +70,7 @@ const _TRANSITION_MAP = {
     // REJECTED 允许从 PENDING 转换（对齐后端 _VALID_TRANSITIONS：
     // TOOL_CALL_REJECTED 前驱包含 PENDING/WAITING/None）
     ToolCallStatus.REJECTED,
+    ToolCallStatus.CANCELLED,
   ]),
   [ToolCallStatus.WAITING]: new Set([
     ToolCallStatus.RUNNING,
@@ -77,16 +78,19 @@ const _TRANSITION_MAP = {
     ToolCallStatus.FAILED,
     ToolCallStatus.TIMEOUT,
     ToolCallStatus.REJECTED,
+    ToolCallStatus.CANCELLED,
   ]),
   [ToolCallStatus.RUNNING]: new Set([
     ToolCallStatus.COMPLETED,
     ToolCallStatus.FAILED,
     ToolCallStatus.TIMEOUT,
+    ToolCallStatus.CANCELLED,
   ]),
   [ToolCallStatus.COMPLETED]: new Set(),
   [ToolCallStatus.FAILED]: new Set(),
   [ToolCallStatus.TIMEOUT]: new Set(),
   [ToolCallStatus.REJECTED]: new Set(),
+  [ToolCallStatus.CANCELLED]: new Set(),
 }
 
 // ==================== 终态 / 非终态 / 受保护集合 ====================
@@ -101,6 +105,7 @@ export const TERMINAL_STATUSES = new Set([
   ToolCallStatus.FAILED,
   ToolCallStatus.TIMEOUT,
   ToolCallStatus.REJECTED,
+  ToolCallStatus.CANCELLED,
 ])
 
 /**
@@ -180,6 +185,7 @@ export function getToolCallStatusPriority(status) {
     case ToolCallStatus.FAILED: return 3
     case ToolCallStatus.TIMEOUT: return 3
     case ToolCallStatus.REJECTED: return 3
+    case ToolCallStatus.CANCELLED: return 3
     default: return 0
   }
 }
@@ -295,6 +301,7 @@ export function approvalStateToToolStatus(approvalState) {
   switch (approvalState) {
     case ApprovalState.REJECTED: return ToolCallStatus.REJECTED
     case ApprovalState.TIMEOUT: return ToolCallStatus.TIMEOUT
+    case ApprovalState.CANCELLED: return ToolCallStatus.CANCELLED
     case ApprovalState.WAITING: return ToolCallStatus.WAITING
     case ApprovalState.PENDING: return ToolCallStatus.PENDING
     default: return ToolCallStatus.RUNNING

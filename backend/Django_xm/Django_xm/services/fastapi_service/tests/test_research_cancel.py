@@ -60,14 +60,14 @@ def _running_subagent(thread_id="sub-1"):
 def _patch_cascade(stack, *, cancel_return=True):
     """patch 取消级联全部外部依赖（含执行器方法级 mock）。
 
-    abandon_session_pending_approvals 在 session_executor 模块顶层导入，
+    cancel_session_pending_approvals 在 session_executor 模块顶层导入，
     须 patch 执行器命名空间（_MODULE）而非来源模块。
     """
     stack.enter_context(
         mock.patch(f"{_TM_MODULE}.cancel_task_if_active", return_value=cancel_return)
     )
     abandon = stack.enter_context(
-        mock.patch(f"{_MODULE}.abandon_session_pending_approvals", return_value=0)
+        mock.patch(f"{_MODULE}.cancel_session_pending_approvals", return_value=0)
     )
     runtime = mock.Mock()
     runtime.list_instances = mock.AsyncMock(return_value=[_running_subagent()])

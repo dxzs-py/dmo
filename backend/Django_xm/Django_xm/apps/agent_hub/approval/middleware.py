@@ -627,6 +627,7 @@ class ApprovalMiddleware(AgentMiddleware):
                             _Approval.State.APPROVED,
                             _Approval.State.REJECTED,
                             _Approval.State.TIMEOUT,
+                            _Approval.State.CANCELLED,
                         ]
                     )
                     .values_list("interrupt_id", "state")
@@ -646,6 +647,8 @@ class ApprovalMiddleware(AgentMiddleware):
                     _decided_map[_tid] = "rejected"
                 elif _state == _Approval.State.TIMEOUT:
                     _decided_map[_tid] = "timeout"
+                elif _state == _Approval.State.CANCELLED:
+                    _decided_map[_tid] = "cancelled"
 
             # 生命周期已完成/失败（非审批路径，如 SAFE 工具、已执行工具）：
             # 幂等跳过，不重复拦截。
@@ -814,6 +817,15 @@ class ApprovalMiddleware(AgentMiddleware):
                         build_timeout_tool_message(
                             tool_call_id=tc_id,
                             tool_name=tool_name,
+                        )
+                    )
+                elif _decision == "cancelled":
+                    pre_decided_messages.append(
+                        ToolMessage(
+                            content=f"工具 {tool_name} 的审批已随会话取消而终止，该工具未被执行。",
+                            tool_call_id=tc_id,
+                            name=tool_name,
+                            status="error",
                         )
                     )
                 else:

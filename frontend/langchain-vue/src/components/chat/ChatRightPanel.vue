@@ -45,6 +45,7 @@ const metadata = computed(() => {
         : tc.status === 'running' ? 'approved'
         : tc.status === 'rejected' ? 'rejected'
         : tc.status === 'timeout' ? 'timeout'
+        : tc.status === 'cancelled' ? 'cancelled'
         : 'input-available',
       parameters: tc.input || tc.parameters || tc.args || {},
       result: tc.output || tc.result || null,

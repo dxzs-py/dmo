@@ -774,6 +774,15 @@ class GenericToolBackgroundRunnerTests(TransactionTestCase):
             time.sleep(0.1)
         self.fail(f"通用后台工具任务未终态: {task_id}")
 
+    def _wait_notification(self, source_id, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            note = AgentNotification.objects.filter(source_id=source_id).first()
+            if note is not None:
+                return note
+            time.sleep(0.05)
+        return None
+
     @staticmethod
     def _extract_task_id(text: str) -> str:
         for line in text.splitlines():
@@ -807,7 +816,7 @@ class GenericToolBackgroundRunnerTests(TransactionTestCase):
         self.assertIn("echo:hi", task.output_preview)
         self.assistant.refresh_from_db()
         self.assertEqual(self.assistant.background_tasks[task_id]["status"], "completed")
-        note = AgentNotification.objects.filter(source_id=task_id).first()
+        note = self._wait_notification(task_id)
         self.assertIsNotNone(note)
         self.assertIn("后台工具 slow_echo", note.content)
         self.assertIn("echo:hi", note.content)

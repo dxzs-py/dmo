@@ -44,14 +44,16 @@ const EventType = {
   TOOL_CALL_FAILED: 'tool_call_failed',
   TOOL_CALL_TIMEOUT: 'tool_call_timeout',
   TOOL_CALL_REJECTED: 'tool_call_rejected',
+  TOOL_CALL_CANCELLED: 'tool_call_cancelled',
 
-  // 审批事件（6 个）
+  // 审批事件（7 个）
   APPROVAL_PENDING: 'approval_pending',
   APPROVAL_PROCESSING: 'approval_processing',
   APPROVAL_WAITING: 'approval_waiting',
   APPROVAL_APPROVED: 'approval_approved',
   APPROVAL_REJECTED: 'approval_rejected',
   APPROVAL_TIMEOUT: 'approval_timeout',
+  APPROVAL_CANCELLED: 'approval_cancelled',
 
   // 学习工作流事件（4 个）
   WORKFLOW_STEP: 'workflow_step',
@@ -114,6 +116,7 @@ export const TOOL_CALL_EVENT_TYPES = new Set([
   EventType.TOOL_CALL_FAILED,
   EventType.TOOL_CALL_TIMEOUT,
   EventType.TOOL_CALL_REJECTED,
+  EventType.TOOL_CALL_CANCELLED,
 ])
 
 /**
@@ -126,6 +129,7 @@ export const APPROVAL_EVENT_TYPES = new Set([
   EventType.APPROVAL_APPROVED,
   EventType.APPROVAL_REJECTED,
   EventType.APPROVAL_TIMEOUT,
+  EventType.APPROVAL_CANCELLED,
 ])
 
 /**
@@ -177,7 +181,7 @@ export const APPROVAL_EVENT_TYPES = new Set([
  * @property {string} interruptId - 中断 ID（= toolCallId）
  * @property {string} toolCallId - 工具调用 ID
  * @property {string} [toolName] - 工具名称
- * @property {string} state - 审批状态（pending/processing/waiting/approved/rejected/timeout）
+ * @property {string} state - 审批状态（pending/processing/waiting/approved/rejected/timeout/cancelled）
  * @property {string} [source] - 审批来源（chat/research/learning）
  * @property {string} [sourceId] - 来源 ID
  * @property {string} [operation] - 审批操作内容

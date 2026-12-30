@@ -34,6 +34,7 @@ describe('toolCallStateMachine', () => {
     expect(ToolCallStatus.FAILED).toBe('failed')
     expect(ToolCallStatus.TIMEOUT).toBe('timeout')
     expect(ToolCallStatus.REJECTED).toBe('rejected')
+    expect(ToolCallStatus.CANCELLED).toBe('cancelled')
   })
 
   it('事件态常量：input-available/input-error/output-available/output-error/interrupt', () => {
@@ -55,7 +56,7 @@ describe('toolCallStateMachine', () => {
   // ==================== 终态 / 优先级 ====================
 
   it('isTerminalStatus / TERMINAL_STATUSES：终态判定', () => {
-    for (const s of ['completed', 'failed', 'timeout', 'rejected']) {
+    for (const s of ['completed', 'failed', 'timeout', 'rejected', 'cancelled']) {
       expect(isTerminalStatus(s), `${s} 应为终态`).toBeTruthy()
       expect(TERMINAL_STATUSES.has(s)).toBeTruthy()
     }
@@ -81,6 +82,7 @@ describe('toolCallStateMachine', () => {
     expect(getToolCallStatusPriority('failed')).toBe(3)
     expect(getToolCallStatusPriority('timeout')).toBe(3)
     expect(getToolCallStatusPriority('rejected')).toBe(3)
+    expect(getToolCallStatusPriority('cancelled')).toBe(3)
   })
 
   // ==================== canTransition ====================
@@ -149,6 +151,7 @@ describe('toolCallStateMachine', () => {
     // 终态透传
     expect(approvalStateToToolStatus('rejected')).toBe('rejected')
     expect(approvalStateToToolStatus('timeout')).toBe('timeout')
+    expect(approvalStateToToolStatus('cancelled')).toBe('cancelled')
     // 未知/缺失状态：保守默认 running（对齐旧映射行为）
     expect(approvalStateToToolStatus(undefined)).toBe('running')
     expect(approvalStateToToolStatus('')).toBe('running')

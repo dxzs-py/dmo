@@ -143,7 +143,8 @@ export const createHandleApprovalEvent = (ctx) => {
       && (eventType === 'approval_pending'
         || eventType === 'approval_approved'
         || eventType === 'approval_rejected'
-        || eventType === 'approval_timeout')
+        || eventType === 'approval_timeout'
+        || eventType === 'approval_cancelled')
       && (chatSessionId || taskId)
     ) {
       // 父线程 id 取 payload.sourceId（深研=task_id，chat/learning=session_id），

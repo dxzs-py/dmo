@@ -23,6 +23,17 @@ logger = logging.getLogger(__name__)
 # 默认 build 超时（秒），与 AgentConfig.build_timeout 默认值一致
 DEFAULT_BUILD_TIMEOUT: float = 30.0
 
+# 深度研究工作区与 chat 文件系统工具（data/chat 语义）冲突的工具名；
+# 研究工作区使用 deepagents FilesystemMiddleware 内置 write_file/read_file 等。
+RESEARCH_FS_CONFLICT_TOOL_NAMES = frozenset(
+    {"fs_write_file", "fs_read_file", "fs_list_files", "fs_search_files"}
+)
+
+
+def strip_research_fs_conflict_tools(tools: list) -> list:
+    """过滤与研究 deepagents 文件工具冲突的 chat fs_* 工具。"""
+    return [t for t in tools if getattr(t, "name", "") not in RESEARCH_FS_CONFLICT_TOOL_NAMES]
+
 
 async def build_with_timeout(
     build_fn: Callable[[Any], Awaitable[Any]],

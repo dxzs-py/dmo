@@ -411,6 +411,47 @@ def abandon_session_pending_approvals(
         )
     return len(stale_ids)
 
+def cancel_session_pending_approvals(
+    source: str,
+    source_id: str,
+    *,
+    include_subagent_approvals: bool = False,
+) -> int:
+    """会话/任务取消收尾：未决审批（PENDING/WAITING）终态化为 CANCELLED。
+
+    与 abandon_session_pending_approvals（TIMEOUT 语义）分工：
+    - 用户主动取消/停止：审批从未到期，落 CANCELLED 并发布取消事件，前端显示"已取消"；
+    - 会话异常终态/孤儿清理：沿用 TIMEOUT 语义。
+
+    WAITING 也纳入收尾：同批次已批准但因兄弟未决而尚未执行的工具，在任务取消后
+    同样不会执行，需一并终止避免永久停留在"等待同批审批"。
+    """
+    from django.db.models import Q
+
+    from Django_xm.apps.approvals.services.approval_service import cancel_approval
+
+    queryset = Approval.objects.filter(
+        source=source,
+        source_id=source_id,
+        state__in=[Approval.State.PENDING, Approval.State.WAITING],
+    )
+    if not include_subagent_approvals:
+        queryset = queryset.filter(
+            Q(extra__subagent_thread_id__isnull=True) | Q(extra__subagent_thread_id="")
+        )
+    stale_ids = list(queryset.values_list("interrupt_id", flat=True))
+    cancelled_count = 0
+    for interrupt_id in stale_ids:
+        if cancel_approval(interrupt_id):
+            cancelled_count += 1
+    if cancelled_count:
+        logger.info(
+            f"[ApprovalBatch] 会话取消终态化 {cancelled_count} 条未决审批: "
+            f"source={source}, source_id={source_id}"
+        )
+    return cancelled_count
+
+
 # 看过
 async def await_wait_for_batch_decision(
     executor,

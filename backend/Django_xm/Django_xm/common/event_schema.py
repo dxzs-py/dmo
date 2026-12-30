@@ -59,6 +59,7 @@ class EventType(StrEnum):
     TOOL_CALL_FAILED = "tool_call_failed"  # 工具执行失败
     TOOL_CALL_TIMEOUT = "tool_call_timeout"  # 审批超时（终态）
     TOOL_CALL_REJECTED = "tool_call_rejected"  # 工具被用户拒绝（终态）
+    TOOL_CALL_CANCELLED = "tool_call_cancelled"  # 会话/任务取消导致审批终止（终态）
 
     # === 子代理状态事件（WebSocket 推送）===
     # 子代理状态变更（running / interrupted_pending_user_input / completed / failed）。
@@ -75,6 +76,7 @@ class EventType(StrEnum):
     APPROVAL_APPROVED = "approval_approved"  # 审批已通过
     APPROVAL_REJECTED = "approval_rejected"  # 审批已拒绝
     APPROVAL_TIMEOUT = "approval_timeout"  # 审批已超时
+    APPROVAL_CANCELLED = "approval_cancelled"  # 会话/任务取消导致审批终止
 
     # === 流式事件（SSE + WebSocket）===
     STREAM_COMPLETED = "stream_completed"  # 流式会话已完成（通知所有浏览器更新终态）
@@ -152,6 +154,7 @@ TERMINAL_TOOL_CALL_EVENTS: tuple[EventType, ...] = (
     EventType.TOOL_CALL_FAILED,
     EventType.TOOL_CALL_TIMEOUT,
     EventType.TOOL_CALL_REJECTED,
+    EventType.TOOL_CALL_CANCELLED,
 )
 
 
@@ -265,7 +268,7 @@ class ApprovalPayload(TypedDict, total=False):
     source_id: str  # 模块实例 ID（= session_id 或 task_id，必填）
     session_id: str | None  # 路由字段：chat/learning/关联研究场景的会话 ID
     task_id: str | None  # 路由字段：独立深度研究场景的任务 ID
-    state: str  # 审批状态（pending/processing/approved/rejected/timeout，必填）
+    state: str  # 审批状态（pending/processing/approved/rejected/timeout/cancelled，必填）
     parameters: dict  # 工具输入参数（必填，审批面板展示用，空参数传 {}）
     message_id: str  # 关联的消息 ID（可选，learning 模块无 chat message，未知时传 ''）
     graph_interrupt_id: str | None  # 批量审批批次 ID（同批次审批共享）
@@ -350,6 +353,7 @@ _PAYLOAD_TYPE_MAP: dict[EventType, type] = {
     EventType.TOOL_CALL_FAILED: ToolCallLifecyclePayload,
     EventType.TOOL_CALL_TIMEOUT: ToolCallLifecyclePayload,
     EventType.TOOL_CALL_REJECTED: ToolCallRejectedPayload,
+    EventType.TOOL_CALL_CANCELLED: ToolCallLifecyclePayload,
     EventType.SUBAGENT_STATUS_CHANGE: StreamPayload,
     EventType.BACKGROUND_TASK_UPDATED: StreamPayload,
     EventType.APPROVAL_PENDING: ApprovalPayload,
@@ -358,6 +362,7 @@ _PAYLOAD_TYPE_MAP: dict[EventType, type] = {
     EventType.APPROVAL_APPROVED: ApprovalPayload,
     EventType.APPROVAL_REJECTED: ApprovalPayload,
     EventType.APPROVAL_TIMEOUT: ApprovalPayload,
+    EventType.APPROVAL_CANCELLED: ApprovalPayload,
     EventType.STREAM_REASONING: StreamPayload,
     EventType.STREAM_SOURCES: StreamPayload,
     EventType.STREAM_SUGGESTIONS: StreamPayload,
@@ -383,6 +388,7 @@ _REQUIRED_FIELDS: dict[EventType, tuple[str, ...]] = {
     EventType.TOOL_CALL_FAILED: ("tool_call_id", "tool_name", "source", "source_id", "parameters", "error"),
     EventType.TOOL_CALL_TIMEOUT: ("tool_call_id", "tool_name", "source", "source_id", "parameters"),
     EventType.TOOL_CALL_REJECTED: ("tool_call_id", "tool_name", "source", "source_id", "parameters"),
+    EventType.TOOL_CALL_CANCELLED: ("tool_call_id", "tool_name", "source", "source_id", "parameters"),
     # 子代理状态事件：source + source_id + data 必填（data 含 status，session_id/task_id 二选一路由）
     EventType.SUBAGENT_STATUS_CHANGE: ("source", "source_id", "data"),
     EventType.BACKGROUND_TASK_UPDATED: ("source", "source_id", "data"),
@@ -394,6 +400,7 @@ _REQUIRED_FIELDS: dict[EventType, tuple[str, ...]] = {
     EventType.APPROVAL_APPROVED: ("interrupt_id", "tool_call_id", "source", "source_id", "state", "parameters"),
     EventType.APPROVAL_REJECTED: ("interrupt_id", "tool_call_id", "source", "source_id", "state", "parameters"),
     EventType.APPROVAL_TIMEOUT: ("interrupt_id", "tool_call_id", "source", "source_id", "state", "parameters"),
+    EventType.APPROVAL_CANCELLED: ("interrupt_id", "tool_call_id", "source", "source_id", "state", "parameters"),
     # 流式事件：source + source_id 必填，data 必填（session_id/task_id 二选一路由）
     EventType.STREAM_REASONING: ("source", "source_id", "data"),
     EventType.STREAM_SOURCES: ("source", "source_id", "data"),
@@ -427,6 +434,7 @@ _WS_EVENT_NAME_MAP: dict[EventType, str] = {
     EventType.TOOL_CALL_FAILED: "tool_call_failed",
     EventType.TOOL_CALL_TIMEOUT: "tool_call_timeout",
     EventType.TOOL_CALL_REJECTED: "tool_call_rejected",
+    EventType.TOOL_CALL_CANCELLED: "tool_call_cancelled",
     EventType.SUBAGENT_STATUS_CHANGE: "subagent_status_change",
     EventType.BACKGROUND_TASK_UPDATED: "background_task_updated",
     EventType.APPROVAL_PENDING: "approval_pending",
@@ -435,6 +443,7 @@ _WS_EVENT_NAME_MAP: dict[EventType, str] = {
     EventType.APPROVAL_APPROVED: "approval_approved",
     EventType.APPROVAL_REJECTED: "approval_rejected",
     EventType.APPROVAL_TIMEOUT: "approval_timeout",
+    EventType.APPROVAL_CANCELLED: "approval_cancelled",
     EventType.STREAM_REASONING: "stream_event",
     EventType.STREAM_SOURCES: "stream_event",
     EventType.STREAM_SUGGESTIONS: "stream_event",

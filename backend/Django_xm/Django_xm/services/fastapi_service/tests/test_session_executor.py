@@ -850,7 +850,7 @@ class TestRunChatResumeMode(unittest.TestCase):
             ), mock.patch(
                 "Django_xm.common.realtime_events.publish_event", new_callable=mock.AsyncMock
             ) as pub, mock.patch(
-                f"{_MODULE}.abandon_session_pending_approvals"
+                f"{_MODULE}.cancel_session_pending_approvals"
             ) as abandon, mock.patch(
                 "Django_xm.services.fastapi_service.chat_executor_core.run_chat_session",
                 new_callable=mock.AsyncMock,
@@ -864,7 +864,7 @@ class TestRunChatResumeMode(unittest.TestCase):
             assert payload["data"]["success"] is True
             assert payload["data"]["stopped"] is True
             assert payload["data"]["incomplete"] is False
-            # 遗留 PENDING 批次收尾（TIMEOUT 语义），防 _recover_chat_approvals 复活已停止会话
+            # 遗留未决批次收尾（用户停止 → CANCELLED 语义），防 _recover_chat_approvals 复活已停止会话
             abandon.assert_called_once_with("chat", "t1", include_subagent_approvals=True)
             run.assert_not_awaited()
 

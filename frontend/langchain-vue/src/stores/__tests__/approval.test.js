@@ -685,7 +685,7 @@ describe('effectiveSessionId 推导（按当前行为锁定，已知近似重复
   })
 })
 
-describe('状态映射：6 个真实事件类型（APPROVAL_STATE_MAP 为权威）', () => {
+describe('状态映射：7 个真实事件类型（APPROVAL_STATE_MAP 为权威）', () => {
   it('APPROVAL_STATE_MAP 与 ApprovalState 枚举一一对应（唯一权威锁定）', () => {
     expect(APPROVAL_STATE_MAP).toEqual({
       approval_pending: ApprovalState.PENDING,
@@ -694,6 +694,7 @@ describe('状态映射：6 个真实事件类型（APPROVAL_STATE_MAP 为权威�
       approval_approved: ApprovalState.APPROVED,
       approval_rejected: ApprovalState.REJECTED,
       approval_timeout: ApprovalState.TIMEOUT,
+      approval_cancelled: ApprovalState.CANCELLED,
     })
   })
 
@@ -794,5 +795,29 @@ describe('状态映射：6 个真实事件类型（APPROVAL_STATE_MAP 为权威�
     )
     await flushMicrotasks()
     expect(resumeApprovalStream).toHaveBeenCalled()
+  })
+
+  it('approval_cancelled → 移除待审批条目并更新为 CANCELLED，不触发超时提示与恢复流', async () => {
+    const store = useApprovalStore()
+    seedApproval(store, 'mp-7', {
+      sessionId: 's-map',
+      approvalData: { interruptId: 'mp-7', graphInterruptId: 'gi-mp-7', toolName: 'bash', state: 'pending' },
+    })
+
+    store.handleApprovalEvent(
+      { type: 'approval_cancelled', state: ApprovalState.CANCELLED, interruptId: 'mp-7', toolName: 'bash' },
+      { source: 'chat', sessionId: 's-map' },
+    )
+
+    expect(store.pendingApprovals.size).toBe(0)
+    const sessionStore = useSessionStore()
+    expect(sessionStore.updateToolCallApprovalState).toHaveBeenCalledWith(
+      's-map',
+      'mp-7',
+      APPROVAL_STATE_MAP.approval_cancelled,
+    )
+    expect(sessionStore.appendToLastMessage).not.toHaveBeenCalled()
+    await flushMicrotasks()
+    expect(resumeApprovalStream).not.toHaveBeenCalled()
   })
 })

@@ -568,6 +568,7 @@ class LangGraphAdapter(BaseRuntimeAdapter):
                 "_on_tool_event", "_on_subagent_content", "chat_session_id", "assistant_message_id",
                 "_skill_allowed_tools",  # skill fork 审批预授权（B3）
                 "enable_background_tasks",
+                "research_work_dir",
             ):
                 if _key in configurable and configurable[_key] is not None:
                     cfg[_key] = configurable[_key]
@@ -582,6 +583,8 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             cfg["_skill_allowed_tools"] = meta["_skill_allowed_tools"]  # 重启恢复兜底（B3）
         if "enable_background_tasks" not in cfg and "enable_background_tasks" in meta:
             cfg["enable_background_tasks"] = bool(meta.get("enable_background_tasks", True))
+        if "research_work_dir" not in cfg and meta.get("research_work_dir"):
+            cfg["research_work_dir"] = meta["research_work_dir"]
         if agent_config is not None:
             cfg["tool_names"] = [
                 getattr(t, "name", "") for t in (getattr(agent_config, "tools", None) or [])
@@ -598,6 +601,7 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             cfg["enable_background_tasks"] = bool(
                 getattr(agent_config, "enable_background_tasks", True)
             )
+            cfg["research_work_dir"] = getattr(agent_config, "research_work_dir", None)
             # 任务级沙箱开关继承：主 agent（research_runner/chat_service 写入
             # configurable）开启时，子代理 HIGH 级命令同样进容器隔离，避免泄漏本机。
             cfg["enable_sandbox"] = bool((configurable or {}).get("enable_sandbox", False))
@@ -786,4 +790,5 @@ class LangGraphAdapter(BaseRuntimeAdapter):
             model_name=meta.get("model_name"),
             provider_id=meta.get("provider_id"),
             enable_background_tasks=bool(meta.get("enable_background_tasks", True)),
+            research_work_dir=meta.get("research_work_dir"),
         )

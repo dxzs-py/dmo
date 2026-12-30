@@ -17,8 +17,8 @@ import {
  *
  * 收敛自 streamStateHandlers.js handleStreamCompleted 深度研究回写分支的内联实现，
  * 与原实现行为完全一致。与 finalizeToolCallsForCompletedMessage（通用流式兜底）的差异：
- * - 审批终态：研究成功 → APPROVED，失败 → REJECTED，取消 → TIMEOUT
- *   （对齐后端 abandon_session_pending_approvals 语义；通用兜底无条件 → TIMEOUT）
+ * - 审批终态：研究成功 → APPROVED，失败 → REJECTED，取消 → CANCELLED
+ *   （对齐后端 cancel_session_pending_approvals 语义；通用兜底无条件 → TIMEOUT）
  * - 工具终态：仅处理 WAITING/RUNNING，按 result/output 与 success 区分
  *   COMPLETED/FAILED（通用兜底将所有非终态 → COMPLETED）
  * - 不同步 toolCallsMap（原内联实现无此行为）
@@ -32,12 +32,13 @@ export const finalizeToolCallsForResearchResult = (message, success, cancelled =
   let pendingApprovalCount = 0
   let runningToolCount = 0
 
-  // 取消场景（stream_completed(stopped=true)）：遗留审批置 TIMEOUT（对齐后端
-  // abandon_session_pending_approvals 语义——审批未被决策即失效，非 APPROVED/REJECTED）；
-  // 工具无产出时置 FAILED（被中断终止）。
+  // 取消场景（stream_completed(stopped=true)）：遗留审批置 CANCELLED（对齐后端
+  // cancel_session_pending_approvals 语义——用户主动取消，非超时/拒绝）；
+  // 工具无产出时置 CANCELLED（被取消中断）。
   const approvalTerminalState = cancelled
-    ? ApprovalState.TIMEOUT
+    ? ApprovalState.CANCELLED
     : (success ? ApprovalState.APPROVED : ApprovalState.REJECTED)
+  const interruptedToolStatus = cancelled ? ToolCallStatus.CANCELLED : ToolCallStatus.FAILED
 
   if (message?.toolCalls && Array.isArray(message.toolCalls)) {
     for (const tc of message.toolCalls) {
@@ -50,7 +51,7 @@ export const finalizeToolCallsForResearchResult = (message, success, cancelled =
       // 如果工具还是 waiting/running 状态，研究都结束了，根据实际情况设置。
       // 状态推进统一走状态机（add 模式），终态不回退由 applyToolCallState 保证
       if (tc.status === ToolCallStatus.WAITING || tc.status === ToolCallStatus.RUNNING) {
-        const target = (tc.result || tc.output) ? ToolCallStatus.COMPLETED : (success ? ToolCallStatus.COMPLETED : ToolCallStatus.FAILED)
+        const target = (tc.result || tc.output) ? ToolCallStatus.COMPLETED : (success ? ToolCallStatus.COMPLETED : interruptedToolStatus)
         const { status: nextStatus, applied } = applyToolCallState(tc, { status: target }, { mode: 'add' })
         if (applied && nextStatus !== undefined) tc.status = nextStatus
       }
@@ -65,7 +66,7 @@ export const finalizeToolCallsForResearchResult = (message, success, cancelled =
         tc.approval.state = approvalTerminalState
       }
       if (tc.status === ToolCallStatus.WAITING || tc.status === ToolCallStatus.RUNNING) {
-        const target = (tc.result || tc.output) ? ToolCallStatus.COMPLETED : (success ? ToolCallStatus.COMPLETED : ToolCallStatus.FAILED)
+        const target = (tc.result || tc.output) ? ToolCallStatus.COMPLETED : (success ? ToolCallStatus.COMPLETED : interruptedToolStatus)
         const { status: nextStatus, applied } = applyToolCallState(tc, { status: target }, { mode: 'add' })
         if (applied && nextStatus !== undefined) tc.status = nextStatus
       }

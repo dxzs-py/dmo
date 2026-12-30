@@ -22,6 +22,7 @@ export const ToolCallStatus = {
   FAILED: 'failed',
   REJECTED: 'rejected',
   TIMEOUT: 'timeout',
+  CANCELLED: 'cancelled',
 }
 
 /**
@@ -145,6 +146,7 @@ export const ApprovalState = {
   APPROVED: 'approved',
   REJECTED: 'rejected',
   TIMEOUT: 'timeout',
+  CANCELLED: 'cancelled',
 }
 
 /**

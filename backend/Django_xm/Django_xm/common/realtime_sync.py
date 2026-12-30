@@ -202,7 +202,7 @@ async def publish_tool_call(
 
     时间戳（Task 2.1，协议键 snake_case，前端 toCamelCase 后为 createdAt/completedAt）：
         - TOOL_CALL_PENDING：附加 created_at（起始时间戳，ISO 8601）
-        - TOOL_CALL_COMPLETED / TOOL_CALL_FAILED / TOOL_CALL_TIMEOUT / TOOL_CALL_REJECTED：
+        - TOOL_CALL_COMPLETED / TOOL_CALL_FAILED / TOOL_CALL_TIMEOUT / TOOL_CALL_REJECTED / TOOL_CALL_CANCELLED：
           附加 completed_at（终态时间戳，ISO 8601）
         供前端 toolCallTree 按组聚合 min(created_at)/max(completed_at) 计算组头总耗时。
 
@@ -306,6 +306,7 @@ async def publish_tool_call(
         EventType.TOOL_CALL_FAILED,
         EventType.TOOL_CALL_TIMEOUT,
         EventType.TOOL_CALL_REJECTED,
+        EventType.TOOL_CALL_CANCELLED,
     ):
         payload["completed_at"] = datetime.now(UTC).isoformat()
 

@@ -66,11 +66,11 @@ def _subagents():
 def _patch_cascade(stack):
     """patch chat 停止级联全部外部依赖。
 
-    abandon_session_pending_approvals 在 session_executor 模块顶层导入，
+    cancel_session_pending_approvals 在 session_executor 模块顶层导入，
     须 patch 执行器命名空间（_MODULE）而非来源模块。
     """
     abandon = stack.enter_context(
-        mock.patch(f"{_MODULE}.abandon_session_pending_approvals", return_value=0)
+        mock.patch(f"{_MODULE}.cancel_session_pending_approvals", return_value=0)
     )
     runtime = mock.Mock()
     runtime.list_instances = mock.AsyncMock(return_value=_subagents())

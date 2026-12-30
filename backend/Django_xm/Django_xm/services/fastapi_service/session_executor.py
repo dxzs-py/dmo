@@ -34,8 +34,8 @@ from asgiref.sync import sync_to_async
 
 from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.services.approval_batch import (
-    abandon_session_pending_approvals,
     await_wait_for_batch_decision,
+    cancel_session_pending_approvals,
     collect_batch_decisions,
     create_approvals_for_interrupts,
     finalize_batch_approvals,
@@ -1006,8 +1006,8 @@ class ResearchSessionExecutor(SessionExecutor):
         级联清理项（与 chat 取消级联 C2 共用的设施以注释标注）：
         - 终止执行协程：astream 取消（CancelledError 在下一 await 点送达，部分
           成果以 _persist_research_progress 已落库内容为准，取消时再抢救内存增量）；
-        - 挂起审批批次收尾：复用 B4 设施 abandon_session_pending_approvals
-          （source=DEEP_RESEARCH，全部遗留 PENDING → TIMEOUT，不触发恢复信令）；
+        - 挂起审批批次收尾：cancel_session_pending_approvals
+          （source=DEEP_RESEARCH，全部未决审批 → CANCELLED，不触发恢复信令）；
         - 子代理终止：subagent_runtime 生命周期（复用任务删除的回收路径）；
         - 沙箱清理：复用 _schedule_sandbox_cleanup（120s 延迟，避让子代理收尾）；
         - 状态落库 CANCELLED + _publish_status_change 广播（所有浏览器实时可见）。
@@ -1070,9 +1070,9 @@ class ResearchSessionExecutor(SessionExecutor):
                 f"[SessionExecutor] 取消 chat 收尾失败（非致命）: thread_id={thread_id}",
                 exc_info=True,
             )
-        # 5. 挂起审批批次收尾（B4 设施复用：source=DEEP_RESEARCH 传参即可）
+        # 5. 挂起审批批次收尾（用户取消：未决审批 → CANCELLED，非 TIMEOUT）
         try:
-            await sync_to_async(abandon_session_pending_approvals)(
+            await sync_to_async(cancel_session_pending_approvals)(
                 Approval.Source.DEEP_RESEARCH,
                 thread_id,
                 include_subagent_approvals=True,
@@ -1389,7 +1389,7 @@ class ChatSessionExecutor(SessionExecutor):
             # 挂起态停止遗留 PENDING 审批批次收尾（非挂起路径由
             # chat_executor_core finally 的 B4 收尾覆盖，此处不重复）
             try:
-                await sync_to_async(abandon_session_pending_approvals)(
+                await sync_to_async(cancel_session_pending_approvals)(
                     Approval.Source.CHAT,
                     thread_id,
                     include_subagent_approvals=True,
@@ -1471,7 +1471,7 @@ class ChatSessionExecutor(SessionExecutor):
                         f"[SessionExecutor] chat 恢复等待停止广播异常: thread_id={self.thread_id}"
                     )
                 try:
-                    await sync_to_async(abandon_session_pending_approvals)(
+                    await sync_to_async(cancel_session_pending_approvals)(
                         Approval.Source.CHAT,
                         self.thread_id,
                         include_subagent_approvals=True,

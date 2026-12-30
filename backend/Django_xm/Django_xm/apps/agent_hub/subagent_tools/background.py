@@ -206,8 +206,6 @@ class CancelBackgroundTaskTool(BaseTool):
 
     @staticmethod
     async def _cancel_subagent(subagent_thread_id: str) -> str:
-        from django.utils import timezone
-
         from Django_xm.apps.ai_engine.models import SubAgentStatus
         from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
         from Django_xm.apps.approvals.models import Approval
@@ -244,19 +242,21 @@ class CancelBackgroundTaskTool(BaseTool):
         )()
         for child_task_id in child_tasks:
             await sync_to_async(cancel_task_sync, thread_sensitive=False)(child_task_id)
-        # 清理该子代理的待审批（避免孤儿审批）
+        # 清理该子代理的未决审批（取消语义：PENDING/WAITING → CANCELLED，避免孤儿审批）
         try:
-            await sync_to_async(
-                lambda: Approval.objects.filter(
-                    extra__subagent_thread_id=subagent_thread_id,
-                    state__in=[
-                        Approval.State.PENDING,
-                        Approval.State.PROCESSING,
-                        Approval.State.WAITING,
-                    ],
-                ).update(state=Approval.State.TIMEOUT, resolved_at=timezone.now()),
+            from Django_xm.apps.approvals.services.approval_service import cancel_approval
+
+            pending_ids = await sync_to_async(
+                lambda: list(
+                    Approval.objects.filter(
+                        extra__subagent_thread_id=subagent_thread_id,
+                        state__in=[Approval.State.PENDING, Approval.State.WAITING],
+                    ).values_list("interrupt_id", flat=True)
+                ),
                 thread_sensitive=False,
             )()
+            for pending_id in pending_ids:
+                await sync_to_async(cancel_approval, thread_sensitive=False)(pending_id)
         except Exception:
             logger.warning(f"取消子代理待审批失败（非致命）: {subagent_thread_id}", exc_info=True)
         return json.dumps(

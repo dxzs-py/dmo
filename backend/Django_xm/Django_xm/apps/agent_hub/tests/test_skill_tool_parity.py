@@ -133,3 +133,58 @@ class SkillToolAssemblyTests(TestCase):
         self.assertIn("wait_for_subagent", tool_names)
         self.assertNotIn("list_background_tasks", tool_names)
         self.assertNotIn("wait_for_background_task", tool_names)
+
+    def test_research_subagent_workspace_attaches_filesystem_middleware(self):
+        """Depth research 子代理：挂载 deepagents 文件工具并过滤 chat fs_* 冲突工具。"""
+        import asyncio
+        import tempfile
+
+        from deepagents.middleware.filesystem import FilesystemMiddleware
+        from langchain_core.tools import tool
+
+        from Django_xm.apps.agent_hub.builders.base_builder import BaseAgentBuilder
+        from Django_xm.apps.agent_hub.config import AgentConfig, AgentType
+        from Django_xm.apps.tools.langchain.filesystem import fs_write_file
+
+        @tool
+        def echo_workspace_tool(text: str) -> str:
+            """回显工具"""
+            return text
+
+        captured: dict = {}
+
+        def fake_create_agent(**kwargs):
+            captured.update(kwargs)
+            return mock.MagicMock(name="agent-graph")
+
+        with tempfile.TemporaryDirectory() as work_dir:
+            config = AgentConfig(
+                agent_type=AgentType.BASE,
+                model_name="gpt-4o",
+                user_id=1,
+                session_id="research-sub",
+                enable_background_tasks=False,
+                research_work_dir=work_dir,
+            )
+            with (
+                mock.patch(
+                    "Django_xm.apps.agent_hub.tool_resolver.resolve_tools",
+                    new=mock.AsyncMock(return_value=[echo_workspace_tool, fs_write_file]),
+                ),
+                mock.patch(
+                    "Django_xm.apps.agent_hub.builders._common.build_dynamic_context_prompt",
+                    new=mock.AsyncMock(return_value=None),
+                ),
+                mock.patch(
+                    "Django_xm.apps.ai_engine.prompts.system_prompts.get_system_prompt",
+                    return_value="PROMPT",
+                ),
+                mock.patch("langchain.agents.create_agent", side_effect=fake_create_agent),
+            ):
+                asyncio.run(BaseAgentBuilder()._build_internal(config))
+
+        names = {t.name for t in captured["tools"]}
+        self.assertIn("echo_workspace_tool", names)
+        self.assertNotIn("fs_write_file", names)
+        self.assertTrue(any(isinstance(m, FilesystemMiddleware) for m in captured["middleware"]))
+        self.assertIn("研究工作区文件工具", captured["system_prompt"])

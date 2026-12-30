@@ -35,10 +35,10 @@ export function findToolCallById(toolCalls, toolCallId, options = {}) {
   const { approvalData = null, skipApproved = true } = options
   const _getCmd = (t) => t.parameters?.command || t.args?.command
   const _getToolName = (t) => t.name || t.toolName || t.function?.name
-  /** 判断 toolCall 是否处于审批终态（已确认/已拒绝/已超时/已完成） */
+  /** 判断 toolCall 是否处于审批终态（已确认/已拒绝/已超时/已取消/已完成） */
   const _isApprovalFinal = (t) => {
     if (!t.approval) return false
-    const finalStates = ['approved', 'rejected', 'timeout', 'completed']
+    const finalStates = ['approved', 'rejected', 'timeout', 'cancelled', 'completed']
     return finalStates.includes(t.approval.state)
   }
 
@@ -745,7 +745,7 @@ export function flushPendingApprovalsInMap(pendingMap, toolCallMap, toolCallId) 
  *
  * @param {Map} toolCallMap - toolCall Map
  * @param {string} toolCallId - 工具调用 ID
- * @param {string} state - 新的 approval.state（如 'processing' / 'approved' / 'rejected' / 'timeout'）
+ * @param {string} state - 新的 approval.state（如 'processing' / 'approved' / 'rejected' / 'timeout' / 'cancelled'）
  * @param {Object} [data] - 审批数据（用于辅助查找 toolCall）
  * @returns {boolean} 是否成功更新
  */
@@ -760,8 +760,12 @@ export function updateApprovalStateInMap(toolCallMap, toolCallId, state, data = 
   // approval 不存在时初始化为空对象后设置 state
   if (!tc.approval) tc.approval = {}
   tc.approval.state = state
-  // 审批终态（拒绝/超时）联动 toolCall.status（子代理工具审批拒绝/超时状态不同步根因修复）
-  if (state === ApprovalState.REJECTED || state === ApprovalState.TIMEOUT) {
+  // 审批终态（拒绝/超时/取消）联动 toolCall.status（子代理工具审批终态状态不同步根因修复）
+  if (
+    state === ApprovalState.REJECTED
+    || state === ApprovalState.TIMEOUT
+    || state === ApprovalState.CANCELLED
+  ) {
     const targetStatus = approvalStateToToolStatus(state)
     const { status: nextStatus, applied: statusApplied } = applyToolCallState(tc, { status: targetStatus }, { mode: 'add' })
     if (statusApplied && nextStatus !== undefined) {

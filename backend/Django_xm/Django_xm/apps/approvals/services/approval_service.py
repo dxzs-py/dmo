@@ -45,6 +45,7 @@ _APPROVAL_STATE_TO_EVENT_TYPE: dict[str, EventType] = {
     Approval.State.APPROVED: EventType.APPROVAL_APPROVED,
     Approval.State.REJECTED: EventType.APPROVAL_REJECTED,
     Approval.State.TIMEOUT: EventType.APPROVAL_TIMEOUT,
+    Approval.State.CANCELLED: EventType.APPROVAL_CANCELLED,
 }
 
 # Approval.source 字符串 → EventSource 枚举映射
@@ -308,6 +309,30 @@ def _bind_approval_position(approval: Approval, tool_call_id: str) -> None:
         )
 
 
+def _register_tool_call_lifecycle_context(approval: Approval, kwargs: dict) -> str:
+    """注册 tool_call 生命周期上下文并绑定 position，返回 tool_call_id。"""
+    tool_call_id = kwargs["tool_call_id"]
+    # 注册上下文（幂等：已存在时不覆盖非空字段，仅补全空字段）
+    # risk_level 透传：让 ToolCallContext 持有风险等级，transition 发布事件时
+    # 注入到 tool_call_* 事件 payload，前端从工具事件直接获取风险等级
+    service.register(
+        ToolCallContext(
+            tool_call_id=tool_call_id,
+            tool_name=kwargs["tool_name"],
+            module=kwargs["module"],
+            module_id=kwargs["module_id"],
+            message_id=kwargs["message_id"],
+            parameters=kwargs["parameters"],
+            cross_module_id=kwargs["cross_module_id"],
+            graph_interrupt_id=kwargs["graph_interrupt_id"],
+            risk_level=kwargs.get("risk_level", ""),
+            subagent_thread_id=kwargs.get("subagent_thread_id") or "",
+        )
+    )
+    _bind_approval_position(approval, tool_call_id)
+    return tool_call_id
+
+
 def _publish_tool_call_lifecycle_event(approval: Approval, event_type: EventType) -> None:
     """tool_call 生命周期事件统一发布实现（G2 合并：waiting/running/timeout/rejected 单源）。
 
@@ -323,24 +348,7 @@ def _publish_tool_call_lifecycle_event(approval: Approval, event_type: EventType
     tool_call_id = kwargs["tool_call_id"]
     event_name = event_type.name
     try:
-        # 注册上下文（幂等：已存在时不覆盖非空字段，仅补全空字段）
-        # risk_level 透传：让 ToolCallContext 持有风险等级，transition 发布事件时
-        # 注入到 tool_call_* 事件 payload，前端从工具事件直接获取风险等级
-        service.register(
-            ToolCallContext(
-                tool_call_id=tool_call_id,
-                tool_name=kwargs["tool_name"],
-                module=kwargs["module"],
-                module_id=kwargs["module_id"],
-                message_id=kwargs["message_id"],
-                parameters=kwargs["parameters"],
-                cross_module_id=kwargs["cross_module_id"],
-                graph_interrupt_id=kwargs["graph_interrupt_id"],
-                risk_level=kwargs.get("risk_level", ""),
-                subagent_thread_id=kwargs.get("subagent_thread_id") or "",
-            )
-        )
-        _bind_approval_position(approval, tool_call_id)
+        _register_tool_call_lifecycle_context(approval, kwargs)
         # 状态机转换并发布事件（内部调用 publish_tool_call_sync）
         service.transition(
             tool_call_id,
@@ -356,6 +364,37 @@ def _publish_tool_call_lifecycle_event(approval: Approval, event_type: EventType
     except Exception as e:
         logger.warning(
             f"[ApprovalService] 发布 {event_name} 事件失败: interrupt_id={approval.interrupt_id}, error={e}"
+        )
+
+
+async def _publish_tool_call_lifecycle_event_async(approval: Approval, event_type: EventType) -> None:
+    """tool_call 生命周期事件异步发布（await publish_tool_call，避免 fire-and-forget）。
+
+    子代理审批在独立线程事件循环中执行，approval 广播返回后线程循环立即关闭；
+    若沿用同步版 publish_tool_call_sync 的 fire-and-forget 任务，连接会在事件
+    尚未发出时被关闭，导致 RedisChannelLayer.group_send 报 Connection closed。
+    异步审批链路必须 await transition_async，确保事件发送完成后再退出循环。
+    """
+    kwargs = build_approval_payload(approval, None, "tool")
+    tool_call_id = kwargs["tool_call_id"]
+    event_name = event_type.name
+    try:
+        _register_tool_call_lifecycle_context(approval, kwargs)
+        await service.transition_async(
+            tool_call_id,
+            event_type,
+            parameters=kwargs["parameters"] if isinstance(kwargs["parameters"], dict) else None,
+        )
+    except PayloadValidationError:
+        logger.exception(
+            f"[ApprovalService] {event_name} payload 校验失败，终止审批流程: "
+            f"interrupt_id={approval.interrupt_id}, tool_name={approval.tool_name}",
+        )
+        raise
+    except Exception as e:
+        logger.warning(
+            f"[ApprovalService] 发布 {event_name} 事件失败(async): "
+            f"interrupt_id={approval.interrupt_id}, error={e}"
         )
 
 
@@ -384,6 +423,15 @@ def publish_tool_call_rejected_event(approval: Approval):
     - transition：状态机校验 + 去重 + 内部调用 publish_tool_call_sync（底层传输不变）
     """
     _publish_tool_call_lifecycle_event(approval, EventType.TOOL_CALL_REJECTED)
+
+
+def publish_tool_call_cancelled_event(approval: Approval):
+    """发布 TOOL_CALL_CANCELLED 事件（会话/任务取消收尾统一出口）。
+
+    与 timeout/rejected 终态对称：让所有浏览器的 ToolCallCard 从待审批/等待
+    状态收敛为"已取消"，不误显示为"已超时"或"已拒绝"。
+    """
+    _publish_tool_call_lifecycle_event(approval, EventType.TOOL_CALL_CANCELLED)
 
 
 def _publish_tool_call_waiting_event(approval: Approval):
@@ -713,6 +761,8 @@ def _record_metrics_for_state(approval: Approval, state: str) -> None:
         approval_metrics.on_rejected(_approval_created_timestamp(approval))
     elif state == Approval.State.TIMEOUT:
         approval_metrics.on_timeout(_approval_created_timestamp(approval))
+    elif state == Approval.State.CANCELLED:
+        approval_metrics.on_cancelled(_approval_created_timestamp(approval))
 
 
 def persist_and_broadcast(
@@ -1041,6 +1091,48 @@ def sync_approval_state_to_chat_message(approval: Approval, state: str) -> bool:
     return True
 
 
+def sync_approval_state_to_research_task(approval: Approval, state: str) -> bool:
+    """同步审批终态到独立深度研究任务快照（ResearchTask.tool_calls）。
+
+    独立研究无关联 ChatMessage，任务详情/刷新后的 tool_calls 以
+    ResearchTask.tool_calls 为快照源；取消收尾必须落库 cancelled 状态，
+    避免刷新后仍显示等待审批。
+    """
+    if approval.source != Approval.Source.DEEP_RESEARCH or not approval.source_id:
+        return False
+    try:
+        from django.apps import apps
+
+        ResearchTask = apps.get_model("research", "ResearchTask")
+    except Exception as e:
+        logger.warning(f"[ApprovalService] 获取 ResearchTask 模型失败: {e}")
+        return False
+
+    task = ResearchTask.objects.filter(task_id=approval.source_id, is_deleted=False).first()
+    if task is None or not isinstance(task.tool_calls, list):
+        return False
+    tool_calls = task.tool_calls
+    target_tc = _match_tool_call_in_list(tool_calls, approval)
+    if target_tc is None:
+        return False
+
+    sync_fields = build_approval_payload(approval, state, "sync")
+    changed = _apply_sync_fields_to_approval(target_tc, sync_fields)
+    mapped_status = STATE_TO_STATUS.get(state, "")
+    if (
+        mapped_status
+        and target_tc.get("status") != mapped_status
+        and target_tc.get("status") not in ("completed", "failed")
+    ):
+        target_tc["status"] = mapped_status
+        changed = True
+
+    if changed:
+        task.tool_calls = tool_calls
+        task.save(update_fields=["tool_calls", "updated_at"])
+    return changed
+
+
 _sync_approval_state_to_chat_message_async = sync_to_async(sync_approval_state_to_chat_message)
 
 
@@ -1055,8 +1147,8 @@ async def persist_and_broadcast_async(approval: Approval, state: str, extra: dic
     使 ChatMessage.tool_calls[].approval.state 反映中间态。
 
     真差异判定（B⑪，不可整体薄壳化为 sync_to_async(persist_and_broadcast)）：
-    内部 _broadcast_approval_changed_async 与工具事件联动（publish_tool_call_sync
-    在事件循环内为 fire-and-forget 主 loop 发布）必须留在当前事件循环执行，
+    内部 _broadcast_approval_changed_async 与工具事件联动（tool_call_lifecycle
+    经 transition_async await publish_tool_call）必须留在当前事件循环执行，
     以保持 per-channel seq 顺序保证（见 _broadcast_approval_changed_async
     docstring）；整体线程化会使这些事件落入 async_to_sync 临时 loop，
     与主 loop 事件失去全局顺序。仅 ORM 段（ChatMessage 同步）经
@@ -1064,17 +1156,18 @@ async def persist_and_broadcast_async(approval: Approval, state: str, extra: dic
     """
     await _broadcast_approval_changed_async(approval, state, extra)
 
-    # 工具调用事件联动（与同步版一致）
+    # 工具调用事件联动（与同步版一致）。异步路径必须 await，避免子代理线程
+    # 事件循环关闭时 fire-and-forget 任务尚未完成导致 Redis group_send 断连。
     if state == Approval.State.PENDING:
-        _publish_tool_call_waiting_event(approval)
+        await _publish_tool_call_lifecycle_event_async(approval, EventType.TOOL_CALL_WAITING)
     elif state == Approval.State.PROCESSING:
         # 与同步版一致：拒绝路径（extra._approved is False）不发布 RUNNING，
         # 避免拒绝工具卡"执行中"且 running→rejected 被状态机拦截。
         extra_dict = approval.extra if isinstance(approval.extra, dict) else {}
         if extra_dict.get("_approved") is not False:
-            _publish_tool_call_running_event(approval)
+            await _publish_tool_call_lifecycle_event_async(approval, EventType.TOOL_CALL_RUNNING)
     elif state == Approval.State.WAITING:
-        _publish_tool_call_waiting_event(approval)
+        await _publish_tool_call_lifecycle_event_async(approval, EventType.TOOL_CALL_WAITING)
 
     # 统一底层修复（Z1 次根因）：对所有状态同步 DB ChatMessage.tool_calls[].approval.state
     # 与同步版 persist_and_broadcast 对称，确保异步路径下中间态也回写 DB。
@@ -1423,7 +1516,12 @@ def resume_approval(
             "not_found": True,
         }
 
-    if approval.state in (Approval.State.APPROVED, Approval.State.REJECTED, Approval.State.TIMEOUT):
+    if approval.state in (
+        Approval.State.APPROVED,
+        Approval.State.REJECTED,
+        Approval.State.TIMEOUT,
+        Approval.State.CANCELLED,
+    ):
         if approval.state == Approval.State.TIMEOUT:
             # N-1 组合项③：超时后到达的用户确认被幂等丢弃，记 warning 明示
             # （前端经响应 state=timeout + message 获知，见 views._build_idempotent_data）
@@ -1484,7 +1582,12 @@ def resume_approval(
                 "idempotent": True,
                 "not_found": True,
             }
-        if approval.state in (Approval.State.APPROVED, Approval.State.REJECTED, Approval.State.TIMEOUT):
+        if approval.state in (
+            Approval.State.APPROVED,
+            Approval.State.REJECTED,
+            Approval.State.TIMEOUT,
+            Approval.State.CANCELLED,
+        ):
             if approval.state == Approval.State.TIMEOUT:
                 # 锁内重读到超时终态（等待锁期间被 cleanup/自愈终态化）：同样明示确认被丢弃
                 logger.warning(
@@ -1794,5 +1897,77 @@ def timeout_approval(interrupt_id: str, dispatch_resume: bool = True):
         # 锁释放收敛到 finally：成功、dispatch_resume=False 早退、异常三条退出路径
         # 统一释放，杜绝批次锁泄漏 300s TTL（N-1：同批次兄弟超时/确认被残留锁阻塞）。
         logger.exception("[ApprovalService] 超时处理异常")
+    finally:
+        release_lock(lock_key)
+
+
+def cancel_approval(interrupt_id: str) -> bool:
+    """会话/任务取消收尾：将未决审批（PENDING/WAITING）终态化为 CANCELLED。
+
+    与 timeout_approval 的语义边界：
+    - TIMEOUT 仅用于审批真正到期（5 分钟倒计时结束）；
+    - 用户取消深度研究任务或停止会话时，未决审批从未到期，必须落 CANCELLED
+      并发布 APPROVAL_CANCELLED / TOOL_CALL_CANCELLED，前端显示"已取消"，
+      同时避免触发审批超时恢复链路。
+
+    不派发恢复信令（取消后会话已终止）。返回是否实际完成终态化。
+    """
+    try:
+        approval = Approval.objects.get(interrupt_id=interrupt_id)
+    except Approval.DoesNotExist:
+        logger.warning(f"[ApprovalService] 取消审批失败: 记录不存在, interrupt_id={interrupt_id}")
+        return False
+
+    if approval.state not in (Approval.State.PENDING, Approval.State.WAITING):
+        logger.info(
+            f"[ApprovalService] 取消审批跳过(非未决状态): "
+            f"interrupt_id={interrupt_id}, state={approval.state}"
+        )
+        return False
+
+    extra_data = approval.extra if isinstance(approval.extra, dict) else {}
+    graph_interrupt_id = extra_data.get("graph_interrupt_id")
+    lock_key = graph_interrupt_id or interrupt_id
+    if not _acquire_lock(lock_key):
+        logger.info(f"[ApprovalService] 取消审批跳过: 锁已被持有, lock_key={lock_key}")
+        return False
+
+    try:
+        # 拿锁后重读，避免与用户并发确认竞争覆盖已终态审批
+        try:
+            approval = Approval.objects.get(interrupt_id=interrupt_id)
+        except Approval.DoesNotExist:
+            logger.info(f"[ApprovalService] 锁内重读审批不存在: interrupt_id={interrupt_id}")
+            return False
+        if approval.state not in (Approval.State.PENDING, Approval.State.WAITING):
+            logger.info(
+                f"[ApprovalService] 取消审批幂等放弃(锁内重读非未决): "
+                f"interrupt_id={interrupt_id}, state={approval.state}"
+            )
+            return False
+
+        approval.state = Approval.State.CANCELLED
+        approval.resolved_at = _now()
+        approval.extra = clean_extra_temp_keys(approval)
+        approval.save(update_fields=["state", "resolved_at", "extra"])
+
+        persist_and_broadcast(approval, Approval.State.CANCELLED, extra={"cancelled": True})
+        publish_tool_call_cancelled_event(approval)
+        try:
+            sync_approval_state_to_research_task(approval, Approval.State.CANCELLED)
+        except Exception:
+            logger.warning(
+                f"[ApprovalService] 同步取消状态到 ResearchTask 失败(非致命): "
+                f"interrupt_id={interrupt_id}",
+                exc_info=True,
+            )
+        logger.info(
+            f"[ApprovalService] 审批取消终态化: interrupt_id={interrupt_id}, "
+            f"source={approval.source}, source_id={approval.source_id}"
+        )
+        return True
+    except Exception:
+        logger.exception(f"[ApprovalService] 取消审批异常: interrupt_id={interrupt_id}")
+        return False
     finally:
         release_lock(lock_key)
