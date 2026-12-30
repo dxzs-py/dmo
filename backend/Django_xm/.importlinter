@@ -88,7 +88,6 @@ ignore_imports =
     # 门面消费台账（仅允许的两个门面模块；新增绕门面直连边不在此列会 broken）
     Django_xm.apps.research.views -> Django_xm.apps.chat.services.cross_app
     Django_xm.apps.research.services.cross_app -> Django_xm.apps.chat.services.cross_app
-    Django_xm.apps.research.services.writeback -> Django_xm.apps.chat.services.cross_app
     Django_xm.apps.research.services.writeback -> Django_xm.apps.chat.services.stream_persistence
     # （阶段 7 豁免清零：原中间层存量汇出边 ai_engine.services.usage_tracker →
     # chat.models 与 tools.langchain.attachment_rag → chat.models 已依赖倒置

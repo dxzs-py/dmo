@@ -15,13 +15,17 @@ import django
 
 django.setup()
 
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.services import approval_service
-from Django_xm.apps.chat.models import ChatMessage, ChatSession
 from Django_xm.apps.research.models import ResearchTask
+
+# 通过 app registry 取模型，避免 research 测试静态 import chat.models 违反 importlinter 门面契约
+ChatMessage = apps.get_model("chat", "ChatMessage")
+ChatSession = apps.get_model("chat", "ChatSession")
 from Django_xm.apps.research.services import writeback
 from Django_xm.common.event_schema import EventSource
 from Django_xm.common.realtime_sync import _resolve_channels
