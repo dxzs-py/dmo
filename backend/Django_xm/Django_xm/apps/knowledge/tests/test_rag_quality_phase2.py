@@ -25,10 +25,7 @@ from Django_xm.apps.knowledge.services.context_format import (
     fit_documents_by_tokens,
     truncate_content_by_tokens,
 )
-from Django_xm.apps.knowledge.services.query_expansion import (
-    build_retrieval_queries_async,
-    build_retrieval_queries_sync,
-)
+from Django_xm.apps.knowledge.services.query_expansion import build_retrieval_queries_sync
 from Django_xm.apps.knowledge.services.rag_retrieval import retrieve_multi_query
 
 _QE = "Django_xm.apps.knowledge.services.query_expansion"
@@ -83,28 +80,6 @@ class QueryExpansionTests(unittest.TestCase):
 
         mq.assert_not_called()
         self.assertEqual(queries, ["原问题", "假设文档"])
-
-
-class QueryExpansionAsyncTests(unittest.IsolatedAsyncioTestCase):
-    async def test_async_merges_routes(self):
-        with (
-            mock.patch(f"{_QE}._hyde_async", new=mock.AsyncMock(return_value="假设文档")),
-            mock.patch(f"{_QE}._multi_query_async", new=mock.AsyncMock(return_value=["改写1"])),
-            mock.patch.object(settings, "rag_multi_query_enabled", True),
-        ):
-            queries = await build_retrieval_queries_async("原问题", mock.MagicMock())
-
-        self.assertEqual(queries, ["原问题", "假设文档", "改写1"])
-
-    async def test_async_failure_keeps_original(self):
-        with (
-            mock.patch(f"{_QE}._hyde_async", new=mock.AsyncMock(side_effect=RuntimeError("x"))),
-            mock.patch(f"{_QE}._multi_query_async", new=mock.AsyncMock(side_effect=RuntimeError("y"))),
-            mock.patch.object(settings, "rag_multi_query_enabled", True),
-        ):
-            queries = await build_retrieval_queries_async("原问题", mock.MagicMock())
-
-        self.assertEqual(queries, ["原问题"])
 
 
 class RetrieveMultiQueryTests(unittest.TestCase):

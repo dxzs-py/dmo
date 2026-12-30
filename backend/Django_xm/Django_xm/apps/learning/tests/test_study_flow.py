@@ -5,7 +5,7 @@
 - 图拓扑 + 中断恢复：MemorySaver + mock 节点，全流程 start → 中断 → 提交恢复 → 完成
 - invoke / ainvoke / stream 的 thread_id 配置注入
 - 进程内缓存：命中 / TTL 过期 / LRU 淘汰 / 失效清理
-- start_study_flow：会话预创建、事件发布（开始/等待/完成/失败）、持久化调用
+- _ensure_session_created：会话预创建幂等
 - submit_answers：提交守卫（WorkflowAlreadyFinishedError）、状态恢复、无状态报错
 - get_workflow_state / get_workflow_history：内存命中 / 持久化回退
 - prepare_restart：参数校验、新会话预创建、计划复用
@@ -63,7 +63,6 @@ from Django_xm.apps.learning.services.study_flow import (
     get_workflow_history,
     get_workflow_state,
     prepare_restart,
-    start_study_flow,
     submit_answers,
 )
 from Django_xm.apps.learning.services.workflow_service import WorkflowService
@@ -312,94 +311,13 @@ class StudyFlowCacheTests(UnitTestCase):
         self.assertLessEqual(len(_study_flow_cache), 2)
 
 
-class StartStudyFlowTests(TestCase):
-    """start_study_flow：会话预创建 + 事件发布 + 持久化"""
+class EnsureSessionCreatedTests(TestCase):
+    """_ensure_session_created：幂等预创建会话"""
 
     def setUp(self):
         _clear_cache()
         self.addCleanup(_clear_cache)
         self.user = User.objects.create_user(username="sf-start", password="pw123456")
-
-    def _patch_flow(self, invoke_result=None, invoke_error=None):
-        """打桩 _get_cached_study_flow / publish_event_sync / persistence / token 统计"""
-        flow = mock.Mock()
-        if invoke_error is not None:
-            flow.invoke.side_effect = invoke_error
-        else:
-            flow.invoke.return_value = invoke_result
-        patches = [
-            mock.patch(f"{_SF}._get_cached_study_flow", return_value=flow),
-            mock.patch(f"{_SF}.publish_event_sync"),
-            mock.patch(f"{_SF}.persistence_service"),
-            mock.patch(f"{_SF}._update_workflow_session_tokens"),
-        ]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        return flow
-
-    def test_happy_path_creates_session_and_publishes(self):
-        """正常启动：预创建 session + 持久化调用（事件发布细节见后续专项用例）"""
-        result_state = {"current_step": "waiting_for_answers", "quiz": _make_quiz()}
-        self._patch_flow(invoke_result=result_state)
-
-        result = start_study_flow(
-            "什么是闭包",
-            "t-start-1",
-            user_id=self.user.id,
-            knowledge_base_ids=["kb1"],
-            provider_id="openai",
-            model_name="gpt-4o-mini",
-        )
-        self.assertEqual(result["current_step"], "waiting_for_answers")
-
-        session = WorkflowSession.objects.get(thread_id="t-start-1")
-        self.assertEqual(session.user_question, "什么是闭包")
-        self.assertEqual(session.created_by_id, self.user.id)
-        self.assertEqual(session.knowledge_base_ids, ["kb1"])
-        self.assertEqual(session.provider_id, "openai")
-        self.assertEqual(session.current_step, "start")
-
-    def test_waiting_state_publishes_state_update(self):
-        """暂停在 waiting_for_answers → 发布 WORKFLOW_STATE_UPDATE"""
-        self._patch_flow(invoke_result={"current_step": "waiting_for_answers"})
-        publish_mock = mock.patch(f"{_SF}.publish_event_sync").start()
-        self.addCleanup(mock.patch.stopall)
-        start_study_flow("Q", "t-start-2", user_id=self.user.id)
-        event_types = [call.args[0] for call in publish_mock.call_args_list]
-        self.assertIn(sf.EventType.WORKFLOW_STATE_UPDATE, event_types)
-
-    def test_completed_state_publishes_completed(self):
-        """非等待步骤 → 发布 WORKFLOW_COMPLETED"""
-        self._patch_flow(invoke_result={"current_step": "feedback_completed"})
-        publish_mock = mock.patch(f"{_SF}.publish_event_sync").start()
-        self.addCleanup(mock.patch.stopall)
-        start_study_flow("Q", "t-start-3", user_id=self.user.id)
-        event_types = [call.args[0] for call in publish_mock.call_args_list]
-        self.assertIn(sf.EventType.WORKFLOW_COMPLETED, event_types)
-
-    def test_failure_publishes_failed_and_reraises(self):
-        """图执行失败 → 发布 WORKFLOW_FAILED 并向上抛出"""
-        self._patch_flow(invoke_error=RuntimeError("graph boom"))
-        publish_mock = mock.patch(f"{_SF}.publish_event_sync").start()
-        self.addCleanup(mock.patch.stopall)
-        with self.assertRaises(RuntimeError):
-            start_study_flow("Q", "t-start-4", user_id=self.user.id)
-        event_types = [call.args[0] for call in publish_mock.call_args_list]
-        self.assertIn(sf.EventType.WORKFLOW_FAILED, event_types)
-        self.assertIn(sf.EventType.WORKFLOW_STEP, event_types)  # 开始事件已发布
-
-    def test_persistence_called_with_result(self):
-        """成功后调用 save_workflow_state（先持久化再更新 token）"""
-        flow = self._patch_flow(invoke_result={"current_step": "waiting_for_answers"})
-        start_study_flow("Q", "t-start-5", user_id=self.user.id)
-        sf.persistence_service.save_workflow_state.assert_called_once()
-        args = sf.persistence_service.save_workflow_state.call_args[0]
-        self.assertEqual(args[0], "t-start-5")
-        self.assertEqual(args[1]["current_step"], "waiting_for_answers")
-        self.assertEqual(args[2], self.user.id)
-        sf._update_workflow_session_tokens.assert_called_once()
-        flow.invoke.assert_called_once()
 
     def test_ensure_session_created_idempotent(self):
         """_ensure_session_created 幂等：重复调用单行"""

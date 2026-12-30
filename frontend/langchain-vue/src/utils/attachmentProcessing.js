@@ -17,9 +17,6 @@ import { isTerminalStatus } from './toolCallStateMachine'
 /** 会话附件检索工具的后端注册名（attachment_rag.py AttachmentRagSearchTool.name） */
 export const ATTACHMENT_SEARCH_TOOL_NAME = 'attachment_search'
 
-/** preparing 阶段默认文案（sendMessage 设置附件进度时的初始 stage） */
-export const ATTACHMENT_STAGE_PREPARING = 'preparing'
-
 /**
  * 是否存在仍在执行中的会话附件检索工具调用
  *

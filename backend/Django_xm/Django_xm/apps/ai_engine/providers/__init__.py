@@ -1,4 +1,3 @@
-from typing import Any
 
 from .anthropic import get_provider_config as get_anthropic_config
 from .deepseek import apply_reasoning_patch, apply_reasoning_patch_if_needed
@@ -15,13 +14,6 @@ from .openai import get_provider_config as get_openai_config
 from .openai_embedding import create_embedding as create_openai_embedding
 from .qianfan import get_provider_config as get_qianfan_config
 from .qianfan_embedding import create_embedding as create_qianfan_embedding
-
-
-def get_all_provider_configs() -> dict[str, dict[str, Any]]:
-    """每次调用都从数据库读取最新配置（通过 registry_service 缓存机制）"""
-    from Django_xm.apps.ai_engine.services.registry_service import get_model_registry
-
-    return {k: v.copy() for k, v in get_model_registry().items()}
 
 
 # 兼容旧代码：PROVIDER_REGISTRY 改为延迟加载代理
@@ -74,7 +66,6 @@ __all__ = [
     # Embedding providers
     "create_openai_embedding",
     "create_qianfan_embedding",
-    "get_all_provider_configs",
     "get_anthropic_config",
     "get_deepseek_config",
     "get_groq_config",

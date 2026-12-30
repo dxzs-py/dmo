@@ -18,7 +18,6 @@
     python manage.py test Django_xm.apps.knowledge.tests.test_level1_wiring --noinput
 """
 
-import asyncio
 import os
 import unittest
 from unittest import mock
@@ -78,23 +77,6 @@ class Level1WiringTests(unittest.TestCase):
         strict_rag_chain._retrieve_with_fallback("<r>", ["q1"], "q0", 4, "kb")
 
         self.assertIsNone(retrieve.call_args.kwargs["vector_store"])
-
-    def test_async_passes_vector_store_and_k(self):
-        retrieve = self._patch_retrieval()
-        store = object()
-
-        docs, degraded = asyncio.run(
-            strict_rag_chain._aretrieve_with_fallback(
-                "<retriever>", ["改写查询"], "原始查询", 4, "user_1_kb", store
-            )
-        )
-
-        retrieve.assert_called_once_with(
-            "<retriever>", ["改写查询"], vector_store=store, k=4
-        )
-        self.assertEqual(len(docs), 1)
-        self.assertFalse(degraded)
-
 
 class ScoreThresholdSemanticsTests(unittest.TestCase):
     """阈值适配器按后端语义归一后再过滤（pgvector distance 修复）。"""

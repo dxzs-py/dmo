@@ -133,7 +133,7 @@ class WorkflowStartStreamView(APIView):
         - workflow_state_update: 状态更新（含完整数据，如 learning_plan / quiz 等）
         - workflow_completed: 工作流完成
         - workflow_failed: 工作流失败
-        - error: 旧版兼容错误事件
+        - error: 统一错误事件（sse_error_event）
         """
         serializer = WorkflowStartSerializer(data=request.data)
         if not serializer.is_valid():

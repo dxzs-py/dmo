@@ -232,7 +232,7 @@ class SessionTotalTokensProviderTests(unittest.TestCase):
         from Django_xm.apps.ai_engine.services import usage_tracker
 
         self.usage_tracker = usage_tracker
-        self._original = usage_tracker.get_session_total_tokens_provider()
+        self._original = usage_tracker._session_total_tokens_provider
         self.addCleanup(self._restore)
 
     def _restore(self) -> None:

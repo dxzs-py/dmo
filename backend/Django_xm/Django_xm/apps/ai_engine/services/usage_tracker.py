@@ -188,10 +188,6 @@ def set_session_total_tokens_provider(provider: SessionTotalTokensProvider | Non
     _session_total_tokens_provider = provider
 
 
-def get_session_total_tokens_provider() -> SessionTotalTokensProvider | None:
-    return _session_total_tokens_provider
-
-
 def get_session_total_tokens(session_id: str) -> int:
     """聚合单个会话已落库消息的累计 token 数（COST-01 数据源）。
 

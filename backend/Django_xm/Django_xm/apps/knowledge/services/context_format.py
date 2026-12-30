@@ -59,38 +59,6 @@ def truncate_content(text: str, max_chars: int = RAG_DOC_MAX_CHARS) -> tuple[str
     return content[:max_chars].rstrip() + TRUNCATED_TAG, True
 
 
-def truncate_document(doc: Document, max_chars: int = RAG_DOC_MAX_CHARS) -> Document:
-    """截断单个 Document，不修改入参（无截断时原样返回）。"""
-    content, truncated = truncate_content(doc.page_content, max_chars)
-    if not truncated:
-        return doc
-    return Document(page_content=content, metadata=doc.metadata)
-
-
-def fit_documents(
-    docs: list[Document],
-    *,
-    max_doc_chars: int = RAG_DOC_MAX_CHARS,
-    max_total_chars: int = RAG_CONTEXT_MAX_TOTAL_CHARS,
-) -> tuple[list[Document], bool]:
-    """在字符总量预算内依次装填文档（兼容旧调用方）。
-
-    Returns:
-        (装填后的文档列表, 是否因预算丢弃了后续文档)
-    """
-    fitted: list[Document] = []
-    total = 0
-    for doc in docs:
-        content, truncated = truncate_content(doc.page_content, max_doc_chars)
-        if total + len(content) > max_total_chars:
-            return fitted, True
-        fitted.append(
-            Document(page_content=content, metadata=doc.metadata) if truncated else doc
-        )
-        total += len(content)
-    return fitted, False
-
-
 def truncate_content_by_tokens(
     text: str, max_tokens: int = RAG_DOC_MAX_TOKENS
 ) -> tuple[str, bool]:

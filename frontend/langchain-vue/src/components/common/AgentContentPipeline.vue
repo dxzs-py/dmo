@@ -146,7 +146,7 @@ const backgroundTasksOf = (toolCall) => {
 
       <!-- 工具调用卡片（含 spawn 后挂载的子代理卡） -->
       <div v-else-if="block.type === 'tool'" class="timeline-tool-segment">
-        <template v-for="toolCall in [toolCallMap.get(block.toolCallId)]" :key="block.toolCallId">
+        <template v-for="toolCall in [toolCallMap.get(block.toolCallId)]" :key="toolCall?.id || block.toolCallId">
           <template v-if="toolCall">
             <ToolCallCard
               :tool-name="toolCall.name"

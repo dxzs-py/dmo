@@ -667,8 +667,8 @@ class ToolUsageGuard:
         now: float,
         resource_key: str = "",
         payload: str = "",
-        path: str | None = None,  # 兼容旧调用
-        content: str | None = None,  # 兼容旧调用
+        path: str | None = None,
+        content: str | None = None,
     ) -> None:
         """记录一次真正执行的调用（ALLOW 路径统一入口）
 
@@ -679,8 +679,8 @@ class ToolUsageGuard:
 
         ARCH-12：不再写入速率窗口（频率限制由 RateLimitMiddleware 承担）。
 
-        参数优先级：resource_key/payload 优先（新版指纹机制），
-        path/content 作为旧版兼容入口（仅 fs_write_file 专用）。
+        参数优先级：resource_key/payload 优先（通用指纹机制），
+        path/content 为 fs_write_file 专用路径与内容。
         """
         with self._lock:
             # 连续成功时重置 consecutive_blocked 计数

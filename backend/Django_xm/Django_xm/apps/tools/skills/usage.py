@@ -40,13 +40,6 @@ def record_invocation_sync(user_id: int | None, skill_name: str) -> None:
         logger.warning("记录技能调用统计失败: user=%s skill=%s", user_id, skill_name, exc_info=True)
 
 
-async def record_invocation(user_id: int | None, skill_name: str) -> None:
-    """异步打点（线程敏感，避免异步上下文直接 ORM）。"""
-    if user_id is None:
-        return
-    await sync_to_async(record_invocation_sync, thread_sensitive=True)(user_id, skill_name)
-
-
 def get_invocation_counts_sync(user_id: int | None) -> dict[str, int]:
     """按用户查询各技能调用次数，失败返回空字典。"""
     if user_id is None:

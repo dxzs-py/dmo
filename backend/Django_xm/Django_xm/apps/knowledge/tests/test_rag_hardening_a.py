@@ -26,12 +26,9 @@ from Django_xm.apps.knowledge.config import settings
 from Django_xm.apps.knowledge.services import rerank_service, retrieval_service
 from Django_xm.apps.knowledge.services.context_format import (
     DATA_BOUNDARY_NOTICE,
-    RAG_CONTEXT_MAX_TOTAL_CHARS,
     RAG_DOC_MAX_CHARS,
     TRUNCATED_TAG,
-    fit_documents,
     truncate_content,
-    truncate_document,
 )
 from Django_xm.apps.knowledge.services.kb_search_tool import KB_RESULT_INSTRUCTION
 from Django_xm.apps.knowledge.services.strict_rag_chain import STRICT_RAG_QA_PROMPT
@@ -47,20 +44,6 @@ class ContextFormatTests(unittest.TestCase):
         self.assertTrue(truncated)
         self.assertTrue(content.endswith(TRUNCATED_TAG))
         self.assertEqual(len(content), RAG_DOC_MAX_CHARS + len(TRUNCATED_TAG))
-
-    def test_truncate_document_keeps_original_when_short(self):
-        doc = Document(page_content="短内容", metadata={"source": "a.md"})
-        self.assertIs(truncate_document(doc), doc)
-
-    def test_fit_documents_respects_total_budget(self):
-        docs = [
-            Document(page_content="甲" * RAG_DOC_MAX_CHARS, metadata={}) for _ in range(20)
-        ]
-        fitted, exceeded = fit_documents(docs)
-        self.assertTrue(exceeded)
-        self.assertLessEqual(
-            sum(len(d.page_content) for d in fitted), RAG_CONTEXT_MAX_TOTAL_CHARS
-        )
 
     def test_boundary_notice_shared_by_prompt_and_tool_instruction(self):
         self.assertIn(DATA_BOUNDARY_NOTICE, STRICT_RAG_QA_PROMPT)

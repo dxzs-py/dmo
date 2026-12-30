@@ -25,6 +25,7 @@ from unittest import mock
 from django.test import SimpleTestCase, override_settings
 
 from Django_xm.apps.ai_engine.models import SubAgentStatus
+from Django_xm.apps.ai_engine.subagent_runtime import concurrency as _concurrency
 from Django_xm.apps.ai_engine.subagent_runtime.adapters.langgraph_adapter import (
     LangGraphAdapter,
 )
@@ -34,8 +35,12 @@ from Django_xm.apps.ai_engine.subagent_runtime.concurrency import (
     get_subagent_concurrency_acquire_timeout,
     get_subagent_concurrency_limit,
     get_subagent_concurrency_semaphore,
-    reset_subagent_concurrency_semaphore,
 )
+
+
+def _reset_semaphore() -> None:
+    with _concurrency._semaphore_lock:
+        _concurrency._semaphore = None
 
 # 轮询等待上界（秒）：mock 级排队/唤醒为毫秒级，5s 已含 50 倍以上余量
 _WAIT_TIMEOUT = 5.0
@@ -121,8 +126,8 @@ class SubAgentConcurrencySemaphoreTests(SimpleTestCase):
     """进程级信号量：容量定格 / reset 重建。"""
 
     def setUp(self):
-        reset_subagent_concurrency_semaphore()
-        self.addCleanup(reset_subagent_concurrency_semaphore)
+        _reset_semaphore()
+        self.addCleanup(_reset_semaphore)
 
     @override_settings(AGENT_SUBAGENT_CONCURRENCY=3)
     def test_semaphore_capacity_matches_limit(self):
@@ -137,7 +142,7 @@ class SubAgentConcurrencySemaphoreTests(SimpleTestCase):
     @override_settings(AGENT_SUBAGENT_CONCURRENCY=2)
     def test_reset_rebuilds_with_current_settings(self):
         first = get_subagent_concurrency_semaphore()
-        reset_subagent_concurrency_semaphore()
+        _reset_semaphore()
         second = get_subagent_concurrency_semaphore()
         self.assertIsNot(first, second)
         acquired = 0
@@ -152,8 +157,8 @@ class SubAgentConcurrencyQueueingTests(SimpleTestCase):
     """核心排队行为（mock 级，经 adapter.spawn 真实入口）。"""
 
     def setUp(self):
-        reset_subagent_concurrency_semaphore()
-        self.addCleanup(reset_subagent_concurrency_semaphore)
+        _reset_semaphore()
+        self.addCleanup(_reset_semaphore)
 
     def _register_stop_cleanup(self, stop_events: dict) -> None:
         """失败路径兜底：置位全部 stop 事件，避免打桩执行线程携槽空转泄漏。"""
@@ -281,8 +286,8 @@ class SubAgentAcquireTimeoutTests(SimpleTestCase):
     """round3 2.5：排队超时路径——置 FAILED + 唤醒父等待者（不悬挂到 watchdog）。"""
 
     def setUp(self):
-        reset_subagent_concurrency_semaphore()
-        self.addCleanup(reset_subagent_concurrency_semaphore)
+        _reset_semaphore()
+        self.addCleanup(_reset_semaphore)
 
     def _wait_all_slots_free(self, limit: int) -> None:
         semaphore = get_subagent_concurrency_semaphore()

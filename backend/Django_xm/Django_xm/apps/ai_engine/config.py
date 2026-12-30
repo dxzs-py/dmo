@@ -746,17 +746,6 @@ HELPER_MODEL_PRIORITY: list[dict[str, str]] = [
 ]
 
 
-def get_model_presets() -> dict[str, dict[str, Any]]:
-    """从数据库汇总所有预设配置，返回扁平化的 preset_name -> config 映射"""
-    from Django_xm.apps.ai_engine.services.registry_service import get_model_registry
-
-    presets: dict[str, dict[str, Any]] = {}
-    for _provider_id, cfg in get_model_registry().items():
-        for preset_name, preset_cfg in cfg.get("presets", {}).items():
-            presets[preset_name] = preset_cfg
-    return presets
-
-
 def get_available_providers() -> list[dict[str, Any]]:
     """从数据库获取所有 Provider 列表（包含不可用的，available 字段标记可用性）"""
     from Django_xm.apps.ai_engine.services.registry_service import get_model_registry, is_provider_available

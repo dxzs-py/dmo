@@ -105,27 +105,3 @@ export function applyReasoningEvent(target, data = {}) {
   target.reasoning = { content: block.content || content, duration: block.duration || 0 }
   return block
 }
-
-/** 应用正文增量到 blocks（无 blocks 快照时的实时兜底路径）。 */
-export function applyTextChunk(target, delta, blockId) {
-  if (!target || !delta) return null
-  const blocks = ensureBlocksArray(target)
-  let block = blockId ? blocks.find((b) => b.id === blockId) : null
-  if (!block) {
-    const last = blocks[blocks.length - 1]
-    if (!blockId && last && last.type === 'text') {
-      block = last
-    } else {
-      block = { id: blockId || makeBlockId('text'), type: 'text', content: '' }
-      blocks.push(block)
-    }
-  }
-  block.content = (block.content || '') + delta
-  return block
-}
-
-export function isReasoningBlockStreaming(block, messageStreaming = false) {
-  if (!block || block.type !== 'reasoning') return false
-  if (block.finished === true) return false
-  return messageStreaming
-}

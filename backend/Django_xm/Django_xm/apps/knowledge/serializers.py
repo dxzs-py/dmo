@@ -6,8 +6,6 @@ import re
 
 from rest_framework import serializers
 
-from .models import Document
-
 # 索引名称校验正则：字母、数字、下划线、连字符、中文
 INDEX_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_\-\u4e00-\u9fa5]+$")
 
@@ -35,13 +33,6 @@ class IndexNameValidationMixin:
         if not INDEX_NAME_PATTERN.match(value):
             raise serializers.ValidationError("索引名称只能包含字母、数字、下划线、连字符和中文")
         return value
-
-
-class DocumentSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Document
-        fields = ["id", "filename", "file_path", "file_type", "file_size", "chunk_count", "created_at", "updated_at"]
-        read_only_fields = ["id", "chunk_count", "created_at", "updated_at"]
 
 
 class RagQuerySerializer(serializers.Serializer):
@@ -80,61 +71,6 @@ class RagResponseSerializer(serializers.Serializer):
     sources = RagSourceItemSerializer(many=True, required=False, default=list)
     success = serializers.BooleanField(default=True)
     error = serializers.CharField(required=False, allow_null=True)
-
-
-class IndexCreateSerializer(IndexNameValidationMixin, serializers.Serializer):
-    """创建索引请求序列化器。"""
-
-    name = serializers.CharField(
-        min_length=1,
-        max_length=100,
-        required=True,
-        help_text="索引名称（仅允许字母、数字、下划线、连字符、中文，最长 100）",
-    )
-    directory_path = serializers.CharField(
-        required=False, allow_null=True, allow_blank=True, help_text="文档目录路径（可选，不提供则创建空索引）"
-    )
-    description = serializers.CharField(default="", allow_blank=True, help_text="索引描述")
-    # B13：chunk 参数接入 split_documents 调用链（此前为死参数，恒走全局默认 1000/200）
-    chunk_size = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        min_value=200,
-        max_value=4000,
-        help_text="分块大小（200-4000，缺省读全局配置）",
-    )
-    chunk_overlap = serializers.IntegerField(
-        required=False,
-        allow_null=True,
-        min_value=0,
-        help_text="分块重叠（0 ≤ overlap ≤ chunk_size/2，缺省读全局配置）",
-    )
-    overwrite = serializers.BooleanField(default=False, required=False, help_text="是否覆盖已存在的索引")
-
-    def validate(self, attrs):
-        """B13：chunk 参数联动校验——overlap 不得超过 chunk_size 的一半
-        （chunk_size 的 200-4000 区间由字段 min/max 保证）。
-        """
-        chunk_size = attrs.get("chunk_size")
-        chunk_overlap = attrs.get("chunk_overlap")
-        if chunk_size is not None and chunk_overlap is not None and chunk_overlap > chunk_size // 2:
-            raise serializers.ValidationError({"chunk_overlap": "分块重叠不能超过 chunk_size 的一半"})
-        return attrs
-
-
-class EmptyIndexCreateSerializer(IndexNameValidationMixin, serializers.Serializer):
-    """创建空索引请求序列化器。"""
-
-    name = serializers.CharField(
-        min_length=1,
-        max_length=100,
-        required=True,
-        help_text="索引名称（仅允许字母、数字、下划线、连字符、中文，最长 100）",
-    )
-    description = serializers.CharField(
-        default="", allow_blank=True, max_length=500, required=False, help_text="索引描述（可选）"
-    )
-    overwrite = serializers.BooleanField(default=False, required=False, help_text="是否覆盖已存在的索引")
 
 
 class SearchAllRequestSerializer(serializers.Serializer):

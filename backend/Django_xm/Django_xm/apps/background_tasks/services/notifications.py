@@ -42,11 +42,6 @@ def notification_marker(source_kind: str, source_id: str) -> str:
     return f"[后台任务通知:{source_kind}:{source_id}]"
 
 
-def _subagent_metadata(thread_id: str) -> dict[str, Any]:
-    instance = SubAgentInstance.objects.filter(thread_id=thread_id).first()
-    return (instance.metadata or {}) if instance is not None else {}
-
-
 def is_research_owned_thread(thread_id: str) -> bool:
     """判断线程是否归属深度研究域（ResearchTask 自身或其子代理树）。
 
@@ -397,9 +392,3 @@ async def list_pending_root_session_ids() -> list[str]:
     return await sync_to_async(list_pending_root_session_ids_sync, thread_sensitive=False)()
 
 
-def mark_notification_delivered_sync(notification_ids: list[int]) -> None:
-    if not notification_ids:
-        return
-    AgentNotification.objects.filter(
-        id__in=notification_ids, status__in=[NotificationStatus.PENDING, NotificationStatus.DISPATCHING]
-    ).update(status=NotificationStatus.DELIVERED, delivered_at=timezone.now(), updated_at=timezone.now())

@@ -176,12 +176,6 @@ export function setLastMessageField(sessions, sessionId, field, value) {
   return true
 }
 
-export function getMessageByIndex(sessions, sessionId, messageIndex) {
-  const session = sessions.find(s => s.id === sessionId)
-  if (!session || messageIndex < 0 || messageIndex >= session.messages.length) return null
-  return { session, message: session.messages[messageIndex] }
-}
-
 /**
  * 深拷贝工具调用与子代理图层正文（版本快照隔离，Agent 图层嵌套规范 D1）
  *

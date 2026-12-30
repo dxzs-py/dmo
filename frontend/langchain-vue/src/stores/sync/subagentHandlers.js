@@ -142,9 +142,9 @@ export const createSubagentHandlers = (ctx) => {
       data.assistantMessageId || payload.messageId
     )
     if (!targetMsg) return
-    const nextTasks = { ...(targetMsg.backgroundTasks || {}) }
+    const nextTasks = { ...targetMsg.backgroundTasks }
     nextTasks[taskId] = {
-      ...(nextTasks[taskId] || {}),
+      ...nextTasks[taskId],
       taskId,
       kind: data.kind || 'command',
       toolName: data.toolName || 'shell_exec',

@@ -136,14 +136,3 @@ def get_subagent_concurrency_semaphore() -> threading.BoundedSemaphore:
                 logger.info(f"[SubAgentConcurrency] 子代理并发槽已初始化: limit={limit}")
     return _semaphore
 
-
-def reset_subagent_concurrency_semaphore() -> None:
-    """重置进程级并发槽（测试或运行期配置变更后重建）。
-
-    调用方必须保证无在途持有者：重置丢弃旧信号量的计数状态，在途持有者
-    后续 release 落在旧对象上（不污染新信号量），但新信号量容量不再受其在
-    途执行约束。生产运行期调用需在全部子代理终态后进行。
-    """
-    global _semaphore  # noqa: PLW0603 - 进程级单例重置点
-    with _semaphore_lock:
-        _semaphore = None

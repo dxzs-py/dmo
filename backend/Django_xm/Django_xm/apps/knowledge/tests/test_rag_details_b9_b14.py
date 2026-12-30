@@ -5,8 +5,7 @@
 - B10 前置：stream/astream 路径 degradation 事件先于首个正文 chunk 发出
 - B11 multi-KB：已删除（C4 统一到 ``RagService.retrieve_scopes``）
 - B12 RRF 组合键：去重键 (source, chunk_index) 优先，缺字段回退正文哈希
-- B13 chunk 参数接线：IndexCreateSerializer 范围/联动校验；
-  process_uploaded_documents → split_documents 参数透传
+- B13 chunk 参数接线：process_uploaded_documents → split_documents 参数透传
 - B14 embedding 错误判定收窄：类型化优先，字符串仅特征词，
   PG/Django.db/SQLAlchemy 数据库层异常显式排除（不误判转关键词降级）
 
@@ -215,52 +214,7 @@ class RrfFuseDedupKeyTests(unittest.TestCase):
         self.assertEqual(len(fused), 2)
 
 
-# ── B13：chunk 参数校验与接线 ─────────────────────────────────────────────────
-
-
-class IndexCreateSerializerValidationTests(unittest.TestCase):
-    """IndexCreateSerializer：chunk_size 200-4000 / overlap 0-chunk_size/2。"""
-
-    @staticmethod
-    def _is_valid(**extra):
-        from Django_xm.apps.knowledge.serializers import IndexCreateSerializer
-
-        data = {"name": "合法名称"}
-        data.update(extra)
-        serializer = IndexCreateSerializer(data=data)
-        return serializer.is_valid(), serializer.errors
-
-    def test_valid_params(self):
-        is_valid, _ = self._is_valid(chunk_size=500, chunk_overlap=100)
-        self.assertTrue(is_valid)
-
-    def test_null_params_allowed(self):
-        is_valid, _ = self._is_valid(chunk_size=None, chunk_overlap=None)
-        self.assertTrue(is_valid)
-
-    def test_chunk_size_below_range_rejected(self):
-        is_valid, errors = self._is_valid(chunk_size=100)
-        self.assertFalse(is_valid)
-        self.assertIn("chunk_size", errors)
-
-    def test_chunk_size_above_range_rejected(self):
-        is_valid, errors = self._is_valid(chunk_size=5000)
-        self.assertFalse(is_valid)
-        self.assertIn("chunk_size", errors)
-
-    def test_overlap_exceeding_half_rejected(self):
-        is_valid, errors = self._is_valid(chunk_size=500, chunk_overlap=300)
-        self.assertFalse(is_valid)
-        self.assertIn("chunk_overlap", errors)
-
-    def test_negative_overlap_rejected(self):
-        is_valid, errors = self._is_valid(chunk_overlap=-1)
-        self.assertFalse(is_valid)
-        self.assertIn("chunk_overlap", errors)
-
-    def test_overlap_boundary_half_accepted(self):
-        is_valid, _ = self._is_valid(chunk_size=500, chunk_overlap=250)
-        self.assertTrue(is_valid)
+# ── B13：chunk 参数接线 ──────────────────────────────────────────────────────
 
 
 class ChunkParamWiringTests(unittest.TestCase):

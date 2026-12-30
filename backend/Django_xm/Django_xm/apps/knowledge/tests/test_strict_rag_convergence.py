@@ -22,7 +22,7 @@ mock 边界（与 test_retrieval_fallback.py 同风格，patch 源模块属性�
   load_kb_documents——Task 4/B3 死代码契约）
 - keyword_fallback.keyword_search_fallback / record_degradation_metric
   （is_embedding_error 用真实实现：ConnectionError 命中降级、ValueError 不命中）
-- strict_rag_chain._resolve_chat_model / _hyde_rewrite_query(_sync)
+- strict_rag_chain._resolve_chat_model / _hyde_rewrite_query_sync
 
 引用编号与 sources 同源生成、[n] 越界剔除的专项测试见
 test_strict_rag_citations.py。

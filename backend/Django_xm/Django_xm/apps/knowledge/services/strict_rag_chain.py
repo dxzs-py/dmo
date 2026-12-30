@@ -323,8 +323,7 @@ def _resolve_hyde_llm() -> BaseChatModel | None:
 
     HyDE 唯一实现位于 context_manager.services.retrieval_augmenter.RetrievalAugmenter
     （改写提示词与改写内核，context_manager/manager.py 共用同一实现）；
-    本模块仅负责 LLM 解析与失败回退原始查询，sync/async 两版本共享此解析，
-    不再各自内联（ARCH-08 收敛）。
+    本模块仅负责 LLM 解析与失败回退原始查询，不再各自内联（ARCH-08 收敛）。
     """
     try:
         # A-5：统一走 knowledge.config 门面（原直连 ai_engine.llm_factory）
@@ -341,31 +340,6 @@ def _resolve_hyde_llm() -> BaseChatModel | None:
     except Exception as e:
         logger.warning(f"HyDE: 获取 LLM 失败，使用原始查询 - {e}")
         return None
-
-
-async def _hyde_rewrite_query(query: str, llm: BaseChatModel | None = None) -> str:
-    """HyDE 查询改写，失败时回退到原始查询
-
-    Args:
-        query: 原始查询
-        llm: 可选的 LLM 实例，不提供时经 _resolve_hyde_llm 解析（辅助模型优先）
-
-    Returns:
-        改写后的查询或原始查询
-    """
-    from Django_xm.apps.context_manager.services.retrieval_augmenter import RetrievalAugmenter
-
-    if llm is None:
-        llm = _resolve_hyde_llm()
-        if llm is None:
-            return query
-
-    try:
-        rewritten = await RetrievalAugmenter.hyde_rewrite(query, llm)
-        return rewritten
-    except Exception as e:
-        logger.warning(f"HyDE: 查询改写失败，回退到原始查询 - {e}")
-        return query
 
 
 def _hyde_rewrite_query_sync(query: str, llm: BaseChatModel | None = None) -> str:
@@ -423,31 +397,6 @@ def _maybe_rewrite_query(query: str, model: Any | None, use_hyde: bool) -> str:
     return retrieval_query
 
 
-async def _amaybe_rewrite_query(query: str, model: Any | None, use_hyde: bool) -> str:
-    """入口级 HyDE 查询改写（异步）：未启用时原样返回
-
-    真差异判定（B⑪，与 _maybe_rewrite_query 不可合并）：
-    二者分别调用 RetrievalAugmenter 的 async / sync 改写内核
-    （hyde_rewrite vs hyde_rewrite_sync），属底层双协议 API 的分叉，
-    共同骨架（use_hyde 判断 / llm 解析 / 日志收尾）已由
-    _log_hyde_outcome 等辅助函数共享。
-
-    Args:
-        query: 原始查询
-        model: 入口 model 参数（字符串 / BaseChatModel 实例 / None）
-        use_hyde: 是否启用 HyDE 改写
-
-    Returns:
-        用于检索的改写后查询（或原始查询）
-    """
-    if not use_hyde:
-        return query
-    llm_for_hyde = model if isinstance(model, BaseChatModel) else None
-    retrieval_query = await _hyde_rewrite_query(query, llm=llm_for_hyde)
-    _log_hyde_outcome(query, retrieval_query)
-    return retrieval_query
-
-
 def _retrieve_with_fallback(
     retriever: BaseRetriever,
     queries: list[str],
@@ -486,57 +435,12 @@ def _retrieve_with_fallback(
         raise
 
 
-async def _aretrieve_with_fallback(
-    retriever: BaseRetriever,
-    queries: list[str],
-    query: str,
-    k: int,
-    collection_name: str,
-    vector_store: Any | None = None,
-) -> tuple[list[Document], bool]:
-    """多路初始检索（异步）：RagService.retrieve_many 经 to_thread 离开事件循环。"""
-    from Django_xm.apps.knowledge.services.keyword_fallback import (
-        is_embedding_error,
-        keyword_search_fallback,
-        record_degradation_metric,
-    )
-    from Django_xm.apps.knowledge.services.rag_service import RagScope, RagService
-
-    try:
-        result = await asyncio.to_thread(
-            RagService().retrieve_many,
-            queries,
-            retriever=retriever,
-            scope=RagScope(kind="persistent_kb", name=collection_name or ""),
-            vector_store=vector_store,
-            k=k,
-            apply_budget=False,
-        )
-        return result.docs, False
-    except Exception as e:
-        if is_embedding_error(e):
-            logger.warning(f"向量检索失败，降级到全文关键词检索: {e}")
-            if collection_name:
-                record_degradation_metric(collection_name, e)
-            docs = await asyncio.to_thread(keyword_search_fallback, query, collection_name, k)
-            return docs, True
-        raise
-
-
 def _build_queries_sync(query: str, model: Any | None, use_hyde: bool) -> list[str]:
     """构建多路检索查询（原 query + HyDE + MQ）；LLM 不可用时退化为原 query。"""
     from Django_xm.apps.knowledge.services.query_expansion import build_retrieval_queries_sync
 
     llm = model if isinstance(model, BaseChatModel) else _resolve_hyde_llm()
     return build_retrieval_queries_sync(query, llm=llm, use_hyde=use_hyde)
-
-
-async def _abuild_queries(query: str, model: Any | None, use_hyde: bool) -> list[str]:
-    """异步构建多路检索查询。"""
-    from Django_xm.apps.knowledge.services.query_expansion import build_retrieval_queries_async
-
-    llm = model if isinstance(model, BaseChatModel) else _resolve_hyde_llm()
-    return await build_retrieval_queries_async(query, llm=llm, use_hyde=use_hyde)
 
 
 def _prepare_and_retrieve(
