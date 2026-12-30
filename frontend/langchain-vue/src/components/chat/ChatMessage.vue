@@ -1,12 +1,13 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { User, ChatDotRound, Refresh, CopyDocument, Check, InfoFilled, Search, Loading, Delete, WarningFilled } from '@element-plus/icons-vue'
+import { User, Refresh, CopyDocument, Check, InfoFilled, Loading, Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import MarkdownRenderer from '../common/MarkdownRenderer.vue'
 import Sources from './Sources.vue'
 import Plan from './Plan.vue'
 import AgentContentPipeline from '../common/AgentContentPipeline.vue'
+import ResearchTaskWorkspace from '../research/ResearchTaskWorkspace.vue'
 import { ResearchTaskStatus, StreamState } from '../../types'
 import AiTask from '../ai-elements/AiTask.vue'
 import AiImage from '../ai-elements/AiImage.vue'
@@ -91,22 +92,6 @@ const mainToolCalls = computed(() => filterMainToolCalls(props.message.toolCalls
 // 后台命令任务卡片列表（shell_exec run_in_background，状态由事件/刷新持久化恢复）
 const backgroundTaskList = computed(() => Object.values(props.message.backgroundTasks || {}))
 
-function backgroundStatusLabel(status) {
-  const labels = {
-    running: '执行中',
-    completed: '已完成',
-    failed: '失败',
-    cancelled: '已取消',
-    timed_out: '已超时',
-  }
-  return labels[status] || status || '未知'
-}
-
-function backgroundTaskLabel(task) {
-  if (!task || task.toolName === 'shell_exec') return '后台命令'
-  return `后台工具 ${task.toolName || ''}`.trim()
-}
-
 // 该消息关联的子代理元数据（按 assistantMessageId 匹配，后端 GET 接口）
 const subagentMetaList = computed(() => {
   const msgId = props.message.backendId || props.message.id
@@ -185,16 +170,10 @@ const showAttachmentProcessing = computed(() => {
 const attachmentProcessingText = computed(() =>
   resolveAttachmentProcessingText(mainToolCalls.value, attachmentProcessing.value?.message),
 )
-const showDeepResearchCard = computed(() => {
-  return props.message.role === 'assistant' && !!props.message.researchTaskId && !props.message.researchTaskDeleted
-})
-
-function navigateToDeepResearch() {
-  const taskId = props.message.researchTaskId
+function handleViewResearchTask(taskData) {
+  const taskId = taskData?.taskId || props.message.researchTaskId
   if (taskId) {
     router.push({ path: '/deep-research', query: { task_id: taskId } })
-  } else {
-    router.push({ path: '/deep-research' })
   }
 }
 
@@ -297,32 +276,6 @@ const _isResearchRunning = computed(() => {
   return false
 })
 
-// 深研任务失败态（与状态单源 ResearchTaskStatus 对齐）：FAILED 不属于运行态，
-// 也不应落入"已完成"绿色卡分支（状态误导），单独走失败/终止分支。
-// 取消态（深研取消→聊天侧同步修复）：CANCELLED 同为终态，单独分支显示"深度研究
-// 已取消"——此前 CANCELLED 缺分支处理，刷新后落入"已完成"绿色卡（用户实测症状）。
-const _isResearchFailed = computed(() => {
-  if (!hasResearchTask.value) return false
-  return props.message.researchTaskStatus === ResearchTaskStatus.FAILED
-})
-
-const _isResearchCancelled = computed(() => {
-  if (!hasResearchTask.value) return false
-  return props.message.researchTaskStatus === ResearchTaskStatus.CANCELLED
-})
-
-const showContinueResearch = computed(() => {
-  if (props.message.role !== 'assistant' || !hasResearchTask.value) return false
-  const researchStatus = props.message.researchTaskStatus
-  if (researchStatus) {
-    // 权威状态：仅已完成才显示"继续研究"
-    return researchStatus === ResearchTaskStatus.COMPLETED && !props.isStreaming
-  }
-  // 权威状态缺失（P12 根因修复）：无完成证据时不显示"继续研究"，
-  // 避免触发浏览器 SSE 结束后误显"继续研究"按钮
-  return false
-})
-
 /**
  * AiReasoning 的流式状态判定（跨浏览器统一）。
  *
@@ -346,12 +299,6 @@ const isReasoningStreaming = computed(() => {
   }
   return false
 })
-
-function handleContinueResearch() {
-  if (props.message.researchTaskId) {
-    emit('continue-research', props.message.researchTaskId)
-  }
-}
 
 async function handleDelete() {
   let confirmMsg = '确定删除这条消息吗？'
@@ -385,19 +332,28 @@ function handleBranchChange(versionIndex) {
       }
     ]"
   >
-    <div class="message-avatar">
-      <el-icon v-if="message.role === 'user'" :size="18"><User /></el-icon>
-      <el-icon v-else :size="18"><ChatDotRound /></el-icon>
+    <div v-if="message.role === 'user'" class="message-avatar">
+      <el-icon :size="18"><User /></el-icon>
     </div>
     <div class="message-content">
-      <div class="message-header">
+      <div v-if="message.role === 'user'" class="message-header">
         <div class="message-role-row">
-          <span class="message-role">
-            {{ message.role === 'user' ? '用户' : message.role === 'system' ? '系统通知' : 'AI助手' }}
-          </span>
+          <span class="message-role">用户</span>
           <span v-if="formattedTime" class="message-time">{{ formattedTime }}</span>
         </div>
-        <div v-if="message.role === 'assistant' && !isLoading" class="message-actions">
+        <div class="message-actions">
+          <el-tooltip content="删除" placement="top" :show-after="500">
+            <el-button
+              link
+              size="small"
+              :icon="Delete"
+              class="delete-btn"
+              @click.stop="handleDelete"
+            />
+          </el-tooltip>
+        </div>
+      </div>
+      <div v-if="message.role === 'assistant' && !isLoading" class="message-actions message-actions--assistant">
           <el-tooltip content="复制" placement="top" :show-after="500">
             <el-button
               link
@@ -434,18 +390,6 @@ function handleBranchChange(versionIndex) {
             />
           </el-tooltip>
         </div>
-        <div v-if="message.role === 'user'" class="message-actions">
-          <el-tooltip content="删除" placement="top" :show-after="500">
-            <el-button
-              link
-              size="small"
-              :icon="Delete"
-              class="delete-btn"
-              @click.stop="handleDelete"
-            />
-          </el-tooltip>
-        </div>
-      </div>
 
       <div v-if="message.role !== 'user' && researchContext" class="attachment-list">
         <div class="attachment-item research-attachment-item">
@@ -483,45 +427,29 @@ function handleBranchChange(versionIndex) {
           <el-icon class="is-loading" :size="14"><Loading /></el-icon>
           <span class="attachment-processing-text">{{ attachmentProcessingText }}</span>
         </div>
-        <!-- 统一渲染管线：推理区 → 正文内联工具切段（ToolCallCard + spawn 后
-             SubAgentCard）→ orphans 子代理卡（spec unify-agent-research-display-architecture） -->
+        <!-- 深度研究消息：内嵌共享任务工作区（唯一数据源 researchStore + task 频道） -->
+        <ResearchTaskWorkspace
+          v-if="hasResearchTask"
+          :task-id="message.researchTaskId"
+          embedded
+          @continue-research="(taskId) => emit('continue-research', taskId)"
+          @view-task="handleViewResearchTask"
+        />
+        <!-- 普通对话（chat 代理模式）：按时间线 blocks 渲染思考段/正文/工具卡/分隔线 -->
         <AgentContentPipeline
-          :content="message.content"
-          :reasoning-content="message.reasoning?.content"
-          :reasoning-duration="message.reasoning?.duration"
+          v-else
+          :blocks="message.blocks || []"
           :is-streaming="isReasoningStreaming"
           :tool-calls="mainToolCalls"
           :citations="message.sources || []"
           :subagents="subagents"
+          :background-tasks="backgroundTaskList"
           :expanded-thread-ids="expandedThreadIds"
           :approval-disabled="approvalDisabled"
           @toggle-subagent="toggleSubagent"
           @approve="handleToolCallApprove"
           @reject="handleToolCallReject"
         />
-
-        <!-- 后台命令任务卡片（shell_exec run_in_background） -->
-        <div v-if="backgroundTaskList.length > 0" class="background-tasks">
-          <div
-            v-for="task in backgroundTaskList"
-            :key="task.taskId"
-            class="background-task-card"
-            :class="`status-${task.status}`"
-          >
-            <div class="background-task-head">
-              <span class="background-task-title">
-                {{ backgroundTaskLabel(task) }}<template v-if="task.title">：{{ task.title }}</template>
-              </span>
-              <span class="background-task-status">{{ backgroundStatusLabel(task.status) }}</span>
-            </div>
-            <div class="background-task-meta">
-              task_id: {{ task.taskId }}
-              <span v-if="task.exitCode !== null && task.exitCode !== undefined"> · 退出码: {{ task.exitCode }}</span>
-            </div>
-            <pre v-if="task.outputPreview" class="background-task-output">{{ task.outputPreview }}</pre>
-            <div v-else-if="task.error" class="background-task-error">{{ task.error }}</div>
-          </div>
-        </div>
 
         <!-- 多版本切换器（仅多版本消息显示） -->
         <div
@@ -585,58 +513,6 @@ function handleBranchChange(versionIndex) {
         :steps="message.plan.steps"
         :is-streaming="isStreaming && isLast"
       />
-
-      <!-- 深度研究进度卡片 -->
-      <div
-        v-if="showDeepResearchCard"
-        class="deep-research-card"
-        :class="{
-          'research-running': _isResearchRunning,
-          'research-failed': _isResearchFailed,
-          'research-cancelled': _isResearchCancelled,
-          'research-completed': !_isResearchRunning && !_isResearchFailed && !_isResearchCancelled
-        }"
-        :style="{
-          background: _isResearchRunning
-            ? 'linear-gradient(135deg, var(--el-color-primary-light-9) 0%, var(--el-color-primary-light-7) 100%)'
-            : _isResearchFailed
-              ? 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)'
-              : _isResearchCancelled
-                ? 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)'
-                : 'linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%)'
-        }"
-        @click.stop="navigateToDeepResearch"
-      >
-        <div class="deep-research-card-icon">
-          <el-icon v-if="_isResearchRunning" :size="20" class="is-loading"><Loading /></el-icon>
-          <el-icon v-else-if="_isResearchFailed" :size="20"><WarningFilled /></el-icon>
-          <el-icon v-else-if="_isResearchCancelled" :size="20"><InfoFilled /></el-icon>
-          <el-icon v-else :size="20"><Search /></el-icon>
-        </div>
-        <div class="deep-research-card-content">
-          <div class="deep-research-card-title">
-            {{ _isResearchRunning ? '正在进行深度研究' : _isResearchFailed ? '深度研究失败' : _isResearchCancelled ? '深度研究已取消' : '深度研究已完成' }}
-          </div>
-          <div class="deep-research-card-desc">
-            {{ _isResearchRunning ? '点击查看实时进度' : _isResearchFailed ? '点击查看失败详情' : _isResearchCancelled ? '点击查看任务详情' : '点击查看详细报告和文件' }}
-          </div>
-        </div>
-        <el-button
-          class="deep-research-card-jump"
-          size="small"
-          type="primary"
-          text
-          @click.stop="router.push({ name: 'deep-research', query: { task_id: message.researchTaskId } })"
-        >
-          查看详情
-        </el-button>
-      </div>
-
-      <!-- 继续研究按钮 -->
-      <div v-if="showContinueResearch" class="continue-research-btn" @click.stop="handleContinueResearch">
-        <el-icon :size="14"><Search /></el-icon>
-        <span>继续研究</span>
-      </div>
 
       <div v-if="message.role !== 'user' && message.tasks && message.tasks.length > 0" class="message-tasks">
         <AiTask
@@ -721,16 +597,11 @@ function handleBranchChange(versionIndex) {
   display: flex;
   margin-bottom: 24px;
   max-width: 100%;
-  border-radius: var(--radius-lg);
   padding: 4px 0;
 }
 
 .message.user {
   flex-direction: row-reverse;
-}
-
-.message.is-selected {
-  background-color: color-mix(in srgb, var(--sidebar-primary) 5%, transparent);
 }
 
 .message.is-streaming {
@@ -767,7 +638,12 @@ function handleBranchChange(versionIndex) {
 }
 
 .message.assistant .message-content {
-  padding: 0 20px;
+  padding: 0;
+}
+
+.message-actions--assistant {
+  justify-content: flex-end;
+  margin-bottom: 4px;
 }
 
 .message-header {
@@ -854,72 +730,6 @@ function handleBranchChange(versionIndex) {
   padding: 8px 12px;
   font-size: 13px;
   color: var(--foreground);
-}
-
-.background-tasks {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.background-task-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 8px 12px;
-  background: var(--card);
-}
-
-.background-task-card.status-running {
-  border-color: var(--el-color-primary-light-5);
-}
-
-.background-task-card.status-completed {
-  border-color: var(--el-color-success-light-5);
-}
-
-.background-task-card.status-failed,
-.background-task-card.status-timed_out {
-  border-color: var(--el-color-danger-light-5);
-}
-
-.background-task-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.background-task-status {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-
-.background-task-meta {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--muted-foreground);
-  word-break: break-all;
-}
-
-.background-task-output {
-  margin: 6px 0 0;
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 12px;
-  background: var(--muted);
-  border-radius: var(--radius);
-  padding: 6px 8px;
-}
-
-.background-task-error {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--el-color-danger);
 }
 
 .message-time {

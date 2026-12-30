@@ -23,7 +23,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { ArrowDown } from '@element-plus/icons-vue'
 import MarkdownRenderer from '../common/MarkdownRenderer.vue'
 
@@ -42,24 +42,20 @@ const props = defineProps({
   },
   defaultOpen: {
     type: Boolean,
-    default: true
+    default: false
   },
 })
 
+// 思考段默认收起（生成中仅显示"正在思考"状态行，用户点击可展开正文）
 const isOpen = ref(props.defaultOpen)
-const hasAutoClosed = ref(false)
 const startTime = ref(null)
 const duration = ref(props.duration)
+let autoCloseTimer = null
 
 const AUTO_CLOSE_DELAY = 1500
 const MS_IN_S = 1000
 
 const thinkingMessage = computed(() => {
-  // 固定文案契约（spec unify-agent-research-display-architecture）：
-  // 进行中显示"正在思考"，完成后统一显示"已思考完成"（用时 N 秒）。
-  // 不依赖调用方三态文案（reasoningLabel 已删除）与 duration 数据是否落库正确：
-  // 历史/跨浏览器 duration=0 时仍显示明确的完成态，杜绝"思考过程/已深度思考"
-  // 文案不统一与"正在思考"永久闪烁问题。
   if (props.isStreaming) {
     return '正在思考'
   }
@@ -70,33 +66,40 @@ const thinkingMessage = computed(() => {
 })
 
 function toggleOpen() {
+  clearTimeout(autoCloseTimer)
   isOpen.value = !isOpen.value
 }
 
-watch(() => props.isStreaming, (isStreaming) => {
+watch(() => props.isStreaming, (isStreaming, wasStreaming) => {
   if (isStreaming) {
+    clearTimeout(autoCloseTimer)
     if (startTime.value === null) {
       startTime.value = Date.now()
     }
-  } else if (startTime.value !== null) {
-    duration.value = Math.ceil((Date.now() - startTime.value) / MS_IN_S)
+    return
+  }
+  if (startTime.value !== null) {
+    if (typeof props.duration === 'number' && props.duration > 0) {
+      duration.value = props.duration
+    } else {
+      duration.value = Math.ceil((Date.now() - startTime.value) / MS_IN_S)
+    }
     startTime.value = null
   }
-})
-
-watch([() => props.isStreaming, isOpen, () => props.defaultOpen], ([isStreaming, open, defaultOpen]) => {
-  if (defaultOpen && !isStreaming && open && !hasAutoClosed.value) {
-    const timer = setTimeout(() => {
+  // 生成完成：若用户展开过思考正文，稍后自动收起（未展开则保持收起）
+  if (wasStreaming === true && isOpen.value) {
+    clearTimeout(autoCloseTimer)
+    autoCloseTimer = setTimeout(() => {
       isOpen.value = false
-      hasAutoClosed.value = true
     }, AUTO_CLOSE_DELAY)
-    return () => clearTimeout(timer)
   }
-}, { flush: 'post' })
+})
 
 watch(() => props.duration, (newDuration) => {
   duration.value = newDuration
 })
+
+onUnmounted(() => clearTimeout(autoCloseTimer))
 </script>
 
 <style scoped>

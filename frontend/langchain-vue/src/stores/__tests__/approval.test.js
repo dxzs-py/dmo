@@ -496,95 +496,68 @@ describe('审批列表填充与去重（pendingApprovals Map）', () => {
     expect(sessionStore.syncLastMessageToBackend).toHaveBeenCalledWith('s-fill')
   })
 
-  it('restoreFromSSEHistory：pending 恢复 deep_research 条目并同步会话，重复恢复跳过', () => {
-    const store = useApprovalStore()
-    const sessionStore = useSessionStore()
-
-    store.restoreFromSSEHistory({ interruptId: 'tc-h1', toolName: 'search', state: 'pending' }, 'task-9', 's1')
-
-    expect(store.pendingApprovals.size).toBe(1)
-    expect(store.pendingApprovals.get('tc-h1')).toMatchObject({
-      source: 'deep_research',
-      taskId: 'task-9',
-      sessionId: 's1',
-    })
-    expect(store.pendingApprovals.get('tc-h1').approvalData.state).toBe(ApprovalState.PENDING)
-    expect(sessionStore.setApprovalToToolCall).toHaveBeenCalledWith(
-      's1',
-      'tc-h1',
-      expect.objectContaining({ state: 'pending' }),
-    )
-
-    // 已存在则跳过（可能已通过实时推送收到）
-    store.restoreFromSSEHistory({ interruptId: 'tc-h1', toolName: 'search', state: 'pending' }, 'task-9', 's1')
-    expect(store.pendingApprovals.size).toBe(1)
-  })
-
-  it('restoreFromSSEHistory：终态（approved）不入 Map，仅更新会话 UI 状态', () => {
-    const store = useApprovalStore()
-    const sessionStore = useSessionStore()
-
-    store.restoreFromSSEHistory({ interruptId: 'tc-h2', toolName: 'search', state: 'approved' }, 'task-9', 's1')
-
-    expect(store.pendingApprovals.size).toBe(0)
-    expect(sessionStore.updateToolCallApprovalState).toHaveBeenCalledWith('s1', 'tc-h2', 'approved')
-    expect(sessionStore.setApprovalToLastMessage).toHaveBeenCalledWith(
-      's1',
-      expect.objectContaining({ state: 'approved' }),
-    )
-  })
-
-  it('restoreFromSSEHistory：无法提取 interruptId 时告警且不填充（失败路径）', () => {
-    const store = useApprovalStore()
-
-    store.restoreFromSSEHistory({ toolName: 'search' }, 'task-9', null)
-
-    expect(store.pendingApprovals.size).toBe(0)
-    expect(logger.warn).toHaveBeenCalled()
-  })
-
-  it('restoreFromSSEHistory：独立深研 pending 历史同步写入 researchStore toolCall.approval', async () => {
+  it('深度研究新审批事件只写 researchStore（即使携带 chatSessionId，也不触碰 sessionStore）', async () => {
     const store = useApprovalStore()
     const researchStore = useResearchStore()
     const sessionStore = useSessionStore()
 
-    store.restoreFromSSEHistory(
-      { interruptId: 'tc-ind-pending', toolName: 'write_file', state: 'pending' },
-      'task-ind-1',
-      null,
+    store.handleApprovalEvent(
+      {
+        type: 'approval_pending',
+        interruptId: 'tc-r1',
+        toolName: 'write_file',
+        source: 'deep_research',
+        sourceId: 'task-r1',
+        chatSessionId: 's-chat',
+      },
+      { source: 'deep_research', sessionId: 's-chat', taskId: 'task-r1' },
     )
     await flushMicrotasks()
 
-    expect(store.pendingApprovals.get('tc-ind-pending')).toMatchObject({
+    expect(store.pendingApprovals.get('tc-r1')).toMatchObject({
       source: 'deep_research',
-      taskId: 'task-ind-1',
+      taskId: 'task-r1',
       sessionId: null,
     })
     expect(researchStore.setApprovalToToolCall).toHaveBeenCalledWith(
-      'task-ind-1',
-      'tc-ind-pending',
+      'task-r1',
+      'tc-r1',
       expect.objectContaining({ state: 'pending', toolName: 'write_file' }),
     )
     expect(sessionStore.setApprovalToToolCall).not.toHaveBeenCalled()
+    expect(sessionStore.syncLastMessageToBackend).not.toHaveBeenCalled()
   })
 
-  it('restoreFromSSEHistory：独立深研终态历史更新 researchStore 状态且不入 pendingApprovals', async () => {
+  it('聊天关联深度研究审批执行：状态只写 researchStore，不写 sessionStore', async () => {
     const store = useApprovalStore()
     const researchStore = useResearchStore()
+    const sessionStore = useSessionStore()
+    seedApproval(store, 'tc-r2', {
+      source: 'deep_research',
+      taskId: 'task-r2',
+      sessionId: null,
+      approvalData: {
+        interruptId: 'tc-r2',
+        toolName: 'write_file',
+        source: 'deep_research',
+        sourceId: 'task-r2',
+        chatSessionId: 's-chat',
+        crossModuleId: 's-chat',
+        state: 'pending',
+      },
+    })
 
-    store.restoreFromSSEHistory(
-      { interruptId: 'tc-ind-approved', toolName: 'write_file', state: 'approved' },
-      'task-ind-2',
+    await store.executeApproval(
+      { interruptId: 'tc-r2', toolName: 'write_file', source: 'deep_research', sourceId: 'task-r2', state: 'pending' },
+      false,
       null,
+      {},
     )
-    await flushMicrotasks()
 
-    expect(store.pendingApprovals.size).toBe(0)
-    expect(researchStore.updateToolCallApprovalState).toHaveBeenCalledWith(
-      'task-ind-2',
-      'tc-ind-approved',
-      'approved',
-    )
+    expect(researchStore.updateToolCallApprovalState).toHaveBeenCalledWith('task-r2', 'tc-r2', 'processing')
+    expect(researchStore.updateToolCallApprovalState).toHaveBeenCalledWith('task-r2', 'tc-r2', 'rejected')
+    expect(sessionStore.updateToolCallApprovalState).not.toHaveBeenCalled()
+    expect(sessionStore.syncLastMessageToBackend).not.toHaveBeenCalled()
   })
 
   it('restoreFromSession：恢复 pending toolCalls，清理异会话旧条目，跳过非 pending', () => {

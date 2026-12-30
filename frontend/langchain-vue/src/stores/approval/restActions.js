@@ -70,20 +70,17 @@ export const createRestActions = (ctx) => {
 
     const sessionStore = useSessionStore()
     const source = entry?.source || (approvalData.source === 'deep_research' ? 'deep_research' : 'chat')
-    // sessionId 推导优先级：
-    // 1. options.sessionId（调用方显式指定，如 DeepResearchView 详情页）
-    // 2. entry.sessionId（WebSocket 审批事件创建 entry 时携带）
-    // 3. approvalData.crossModuleId / chatSessionId（后端透传的关联会话 ID，
-    //    聊天触发的深度研究 = chat_session_id，避免详情页审批时
-    //    因 currentSessionId 为空/错误导致消息审批状态不更新）
-    // 4. sessionStore.currentSessionId（仅 chat/learning 来源回退；deep_research
-    //    独立模式不回退，避免误用聊天残留会话导致独立任务审批被错误路由到 sessionStore）
-    const sessionId = options.sessionId
-      || entry?.sessionId
-      || approvalData.crossModuleId
-      || approvalData.chatSessionId
-      || (source !== 'deep_research' ? sessionStore.currentSessionId : null)
-    const taskId = options.taskId || entry?.taskId || null
+    // 域互斥路由：深度研究审批只写 researchStore（按 taskId），
+    // 聊天/学习审批只写 sessionStore（按 sessionId），不再交叉。
+    const isResearch = options.taskId != null
+      || source === 'deep_research'
+      || approvalData.source === 'deep_research'
+    const sessionId = isResearch
+      ? null
+      : (options.sessionId || entry?.sessionId || approvalData.chatSessionId || sessionStore.currentSessionId)
+    const taskId = isResearch
+      ? (options.taskId || entry?.taskId || approvalData.taskId || approvalData.sourceId || null)
+      : null
 
     // 防重复
     if (approvalData.state === 'processing') {
@@ -123,7 +120,7 @@ export const createRestActions = (ctx) => {
       // - deep_research → Celery 任务恢复（research_resume_task），返回 JSON
       // 同一 session 串行执行，避免多个 SSE 流并发写入同一消息
       await _enqueueApprovalExecution(sessionId, () =>
-        _executeApprovalStream(approvalData, approved, userInput, sessionId, toolCallId)
+        _executeApprovalStream(approvalData, approved, userInput, sessionId, toolCallId, taskId)
       )
 
       // 仅在拒绝时更新状态为 rejected
@@ -211,7 +208,7 @@ export const createRestActions = (ctx) => {
    * @throws {Error} 审批失败时抛出；带 `__approvalWaiting` / `__approvalIdempotent`
    *                 标记的错误表示状态已在内部处理，外层应跳过最终状态更新。
    */
-  const _executeApprovalStream = async (approvalData, approved, userInput, sessionId, toolCallId) => {
+  const _executeApprovalStream = async (approvalData, approved, userInput, sessionId, toolCallId, taskId) => {
     const interruptId = getInterruptId(approvalData)
     const sessionStore = useSessionStore()
     // 审批恢复仅需决策本身：后端 ApprovalWriteSerializer 白名单只接受 approved / user_input，
@@ -242,6 +239,11 @@ export const createRestActions = (ctx) => {
         sessionStore.updateToolCallApprovalState(sessionId, toolCallId, 'waiting')
         sessionStore.setApprovalToLastMessage(sessionId, { ...resData, state: 'waiting' })
         sessionStore.syncLastMessageToBackend(sessionId).catch(() => {})
+      } else if (taskId) {
+        try {
+          const researchStore = await getResearchStore()
+          researchStore.updateToolCallApprovalState(taskId, toolCallId, 'waiting')
+        } catch (e) { logger.warn('[ApprovalStore] 更新 researchStore waiting 失败:', e) }
       }
       ElMessage.info(resData.message || '本工具已审批，等待同批次其他工具审批完成后开始执行...')
       const err = new Error('waiting_for_others')
@@ -260,6 +262,12 @@ export const createRestActions = (ctx) => {
         sessionStore.updateToolCallApprovalState(sessionId, toolCallId, idempotentState)
         sessionStore.setApprovalToLastMessage(sessionId, { ...resData, state: idempotentState })
         sessionStore.syncLastMessageToBackend(sessionId).catch(() => {})
+      } else if (taskId) {
+        pendingApprovals.value.delete(toolCallId)
+        try {
+          const researchStore = await getResearchStore()
+          researchStore.updateToolCallApprovalState(taskId, toolCallId, idempotentState)
+        } catch (e) { logger.warn('[ApprovalStore] 更新 researchStore 幂等状态失败:', e) }
       }
       logger.info(`[ApprovalStore] 审批幂等响应：${toolCallId} 状态=${idempotentState}`)
       const err = new Error('idempotent')
@@ -284,7 +292,7 @@ export const createRestActions = (ctx) => {
       } else {
         ElMessage.success(response.data?.message || '研究恢复任务已启动')
       }
-      logger.info(`[ApprovalStore] 审批恢复任务已启动: ${toolCallId}, source=${sessionId ? 'chat' : 'deep_research'}`)
+      logger.info(`[ApprovalStore] 审批恢复任务已启动: ${toolCallId}, source=${taskId ? 'deep_research' : 'chat'}`)
       return
     }
 

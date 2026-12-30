@@ -35,6 +35,7 @@ import { createHandleApprovalEvent } from '../approvalHandler.js'
 
 vi.mock('@/composables/useSubagents', () => ({
   scheduleSubagentsRefresh: vi.fn(),
+  applySubagentStatusUpdate: vi.fn(),
 }))
 
 // 抑制被测模块的 logger 输出；直接 spy logger 对象使 warn 断言不依赖 import.meta.env.DEV

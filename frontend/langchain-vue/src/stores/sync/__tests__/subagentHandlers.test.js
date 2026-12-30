@@ -26,6 +26,7 @@ import { createSubagentHandlers } from '../subagentHandlers.js'
 
 vi.mock('@/composables/useSubagents', () => ({
   scheduleSubagentsRefresh: vi.fn(),
+  applySubagentStatusUpdate: vi.fn(),
 }))
 
 // 抑制被测模块的 logger 输出；直接 spy logger 对象避免依赖 import.meta.env.DEV
@@ -57,10 +58,8 @@ const buildSession = (id, messages) => ({ id, messages })
 
 const buildHandlers = (sessions = []) => {
   const sessionStore = { sessions }
-  const researchStore = { setTaskStatus: vi.fn() }
   return {
-    researchStore,
-    ...createSubagentHandlers({ sessionStore, researchStore }),
+    ...createSubagentHandlers({ sessionStore }),
   }
 }
 
@@ -308,21 +307,4 @@ describe('createSubagentHandlers', () => {
     })
   })
 
-  describe('handleResearchStatusChange', () => {
-    it('sourceId 存在：调用 researchStore.setTaskStatus(taskId, payload)', () => {
-      const { researchStore, handleResearchStatusChange } = buildHandlers([])
-
-      handleResearchStatusChange('s1', { sourceId: 'task-1', status: 'running' })
-
-      expect(researchStore.setTaskStatus).toHaveBeenCalledWith('task-1', { sourceId: 'task-1', status: 'running' })
-    })
-
-    it('无 sourceId：不调用 setTaskStatus', () => {
-      const { researchStore, handleResearchStatusChange } = buildHandlers([])
-
-      handleResearchStatusChange('s1', { status: 'running' })
-
-      expect(researchStore.setTaskStatus).not.toHaveBeenCalled()
-    })
-  })
 })

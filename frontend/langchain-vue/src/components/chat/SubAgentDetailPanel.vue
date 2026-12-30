@@ -31,6 +31,11 @@ defineProps({
     type: String,
     default: '',
   },
+  /** 子代理有序时间线（思考/正文/工具按真实顺序） */
+  blocks: {
+    type: Array,
+    default: () => [],
+  },
   /** 子代理工具调用列表（父组件按 subagentThreadId 聚合后传入） */
   toolCalls: {
     type: Array,
@@ -64,13 +69,13 @@ const emit = defineEmits(['toggle', 'approve', 'reject'])
     <!-- 统一渲染管线：思考 → 正文 + 工具内联 → spawn 后嵌套子代理递归
          （spec unify-agent-research-display-architecture） -->
     <AgentContentPipeline
-      :content="content"
-      :reasoning-content="reasoningContent"
+      :blocks="blocks"
       :tool-calls="toolCalls"
       :subagents="subagents"
       :expanded-thread-ids="expandedThreadIds"
       :approval-disabled="approvalDisabled"
       :show-orphans="false"
+      :is-streaming="false"
       @toggle-subagent="(threadId) => emit('toggle', threadId)"
       @approve="(tc) => emit('approve', tc)"
       @reject="(tc) => emit('reject', tc)"

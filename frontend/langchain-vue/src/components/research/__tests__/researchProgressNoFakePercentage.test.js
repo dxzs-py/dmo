@@ -28,9 +28,10 @@ const readSource = (relPath) =>
 
 describe('F4/UX-02：深研进度条去除时间估算伪百分比', () => {
   const viewSrc = readSource('../../../views/DeepResearchView.vue')
+  const workspaceSrc = readSource('../ResearchTaskWorkspace.vue')
   const detailSrc = readSource('../ResearchTaskDetail.vue')
 
-  it('DeepResearchView 不再计算时间估算/硬编码伪进度，也不再向详情传百分比', () => {
+  it('DeepResearchView 与共享工作区不再计算时间估算/硬编码伪进度，工作区向详情透传真实用时', () => {
     // 原 RUNNING 态时间估算：10 + (elapsed/600)*80 封顶 90%
     expect(viewSrc).not.toMatch(/maxSeconds/)
     expect(viewSrc).not.toMatch(/elapsedSeconds\.value\s*\/\s*600/)
@@ -38,8 +39,9 @@ describe('F4/UX-02：深研进度条去除时间估算伪百分比', () => {
     expect(viewSrc).not.toMatch(/AWAITING_APPROVAL\)\s*return\s*50/)
     // progressPercentage computed 与 prop 透传整体移除
     expect(viewSrc).not.toMatch(/progressPercentage|progress-percentage/)
-    // 改为透传真实用时计时
-    expect(viewSrc).toMatch(/:elapsed-seconds="elapsedSeconds"/)
+    expect(workspaceSrc).not.toMatch(/progressPercentage|progress-percentage/)
+    // 共享工作区向详情透传真实用时计时
+    expect(workspaceSrc).toMatch(/:elapsed-seconds="elapsedSeconds"/)
   })
 
   it('ResearchTaskDetail 进度条为无数字的不确定态，且展示用时', () => {

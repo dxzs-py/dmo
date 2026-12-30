@@ -10,6 +10,14 @@
           <el-tag :type="getTaskStatusTagType(task.status)">
             {{ getTaskStatusText(task.status) }}
           </el-tag>
+          <!-- 收起/展开：长时间研究过程可折叠，仅保留任务头/状态 -->
+          <el-button link type="primary" size="small" @click="emit('toggle-collapse')">
+            <el-icon>
+              <ArrowUp v-if="!collapsed" />
+              <ArrowDown v-else />
+            </el-icon>
+            {{ collapsed ? '展开' : '收起' }}
+          </el-button>
           <!-- 取消入口（C1/P2-1）：仅活跃态可取消；终态化由后端执行服务完成，
                状态经 status_change 实时通道刷新，已产出部分成果照常展示 -->
           <el-button
@@ -29,6 +37,11 @@
       </div>
     </template>
 
+    <div v-if="collapsed && task.query" class="collapsed-summary" :title="task.query">
+      {{ task.query }}
+    </div>
+
+    <div v-show="!collapsed" class="task-detail-body">
     <el-descriptions :column="2" border>
       <el-descriptions-item label="任务ID">{{ task.taskId }}</el-descriptions-item>
       <el-descriptions-item label="创建时间">{{ formatDate(task.createdAt) }}</el-descriptions-item>
@@ -95,9 +108,7 @@
          原 AiReasoning 的 margin-top:16px 透传到管线根元素，保持与既有展示一致 -->
     <AgentContentPipeline
       style="margin-top: 16px;"
-      :content="mainContent || task.content || ''"
-      :reasoning-content="reasoning?.content"
-      :reasoning-duration="reasoning?.duration"
+      :blocks="blocks"
       :is-streaming="task.status === ResearchTaskStatus.RUNNING || task.status === ResearchTaskStatus.PENDING"
       :tool-calls="mainToolCalls"
       :subagents="subagents"
@@ -118,12 +129,13 @@
       @open-in-chat="emit('open-in-chat')"
       @load-doc-analysis="emit('load-doc-analysis')"
     />
+    </div>
   </el-card>
 </template>
 
 <script setup>
 import { computed, watch } from 'vue'
-import { ChatDotRound } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, ChatDotRound } from '@element-plus/icons-vue'
 import AgentContentPipeline from '@/components/common/AgentContentPipeline.vue'
 import { filterMainToolCalls } from '@/utils/inlineContent'
 import { buildSubagentsFromMessage } from '@/utils/subagentAggregation'
@@ -148,12 +160,10 @@ const props = defineProps({
     type: Object,
     required: true,
   },
-  /** 主 agent 累计正文（优先于 task.content）：
-   * 聊天触发的深度研究由 DeepResearchView 从 sessionStore 关联消息的 content 注入
-   * （researchStore.taskInfo.content 可能因事件时序缺失，导致 position 切段失效乱序） */
-  mainContent: {
-    type: String,
-    default: '',
+  /** 主 agent 有序时间线（blocks 单一真源） */
+  blocks: {
+    type: Array,
+    default: () => [],
   },
   /** 进度提示消息（SSE 推送） */
   progressMessage: {
@@ -201,6 +211,11 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  /** 是否收起研究详情主体（仅保留任务头/状态） */
+  collapsed: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 const emit = defineEmits([
@@ -212,6 +227,7 @@ const emit = defineEmits([
   'approve',
   'reject',
   'cancel',
+  'toggle-collapse',
 ])
 
 // 取消按钮可见性：仅活跃态（pending/running/awaiting_approval）可取消，
@@ -319,6 +335,15 @@ watch(
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.collapsed-summary {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .progress-message {

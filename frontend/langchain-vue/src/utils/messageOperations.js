@@ -234,6 +234,7 @@ export function createMessageVersion(message) {
     toolCalls,
     subagentContents,
     reasoning: message.reasoning || null,
+    blocks: Array.isArray(message.blocks) ? message.blocks.map(b => ({ ...b })) : [],
     suggestions: message.suggestions || null,
     context: message.context || null,
     attachmentIds: message.attachmentIds || [],
@@ -262,6 +263,7 @@ export function createEmptyAssistantMessage(overrides = {}) {
     toolCalls: [],
     backgroundTasks: {},
     reasoning: null,
+    blocks: [],
     suggestions: null,
     context: null,
     ...overrides,
@@ -1049,6 +1051,14 @@ export function mergeMessageFromBackend(existingMsg, backendMsg) {
       // 否则保留本地
     }
 
+    // blocks 保护：后端时间线不短于本地时覆盖（权威快照，含最新工具块/思考完成态）
+    if (Array.isArray(backendMsg.blocks)) {
+      const localBlocks = existingMsg.blocks || []
+      if (backendMsg.blocks.length >= localBlocks.length) {
+        existingMsg.blocks = backendMsg.blocks
+      }
+    }
+
     // subagentContents 保护：保留本地（流式期间本地更完整，后端 snapshot 可能滞后）
     // 仅当本地为空时以后端快照兜底（刷新恢复场景）
     if (backendMsg.subagentContents !== undefined && !existingMsg.subagentContents) {
@@ -1063,6 +1073,7 @@ export function mergeMessageFromBackend(existingMsg, backendMsg) {
       existingMsg.toolCalls = _mergeToolCalls(existingMsg.toolCalls || [], backendMsg.toolCalls)
     }
     if (backendMsg.reasoning !== undefined) existingMsg.reasoning = backendMsg.reasoning
+    if (Array.isArray(backendMsg.blocks)) existingMsg.blocks = backendMsg.blocks
     if (backendMsg.subagentContents !== undefined) {
       existingMsg.subagentContents = backendMsg.subagentContents
     }
@@ -1082,6 +1093,7 @@ export function mergeMessageFromBackend(existingMsg, backendMsg) {
     ver.subagentContents = existingMsg.subagentContents
     ver.sources = existingMsg.sources
     ver.reasoning = existingMsg.reasoning
+    ver.blocks = existingMsg.blocks
     ver.suggestions = existingMsg.suggestions
     ver.context = existingMsg.context
     // 保护态下 versions[current].content 保留本地；非保护态下同步 content

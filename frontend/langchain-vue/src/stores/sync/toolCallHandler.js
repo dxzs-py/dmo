@@ -2,6 +2,8 @@ import { logger } from '@/utils/logger'
 import { TOOL_CALL_STATUS_MAP, TOOL_CALL_RESULT_STATUSES } from './constants'
 import { getSession, ensureSessionLoaded } from './helpers'
 import { scheduleSubagentsRefresh } from '@/composables/useSubagents'
+import { findMessageById, resolveStreamTargetMessage } from '@/utils/messageOperations'
+import { ensureToolBlock } from '@/utils/timeline'
 
 /**
  * @typedef {import('@/composables/useRealtimeSync').RealtimeEvent} RealtimeEvent
@@ -188,6 +190,19 @@ export const createHandleToolCallEvent = (ctx) => {
         approvalStore.flushPendingBindQueue(sessionId)
         logger.info(`[Sync] 工具调用更新: session=${sessionId}, message=${payload.messageId || '(兜底)'}, tool=${payload.toolName}, id=${toolCallId}, eventType=${eventType}`)
       }
+      // 统一有序工作流：工具调用落地时在目标层时间线插入工具块（按 toolCallId 幂等）
+      const session = getSession(sessionStore, sessionId)
+      const targetMsg = payload.messageId
+        ? findMessageById(session, payload.messageId)
+        : resolveStreamTargetMessage(session, null)
+      if (targetMsg) {
+        if (payload.subagentThreadId) {
+          const entry = targetMsg.subagentContents?.[payload.subagentThreadId]
+          if (entry) ensureToolBlock(entry, toolCallId)
+        } else {
+          ensureToolBlock(targetMsg, toolCallId)
+        }
+      }
     } else if (taskId) {
       // 独立 deep_research：路由到 researchStore
       // researchStore.addOrUpdateToolCall 内部已调用 flushPendingApprovals，
@@ -196,6 +211,15 @@ export const createHandleToolCallEvent = (ctx) => {
         researchStore.updateOrAddToolResult(taskId, toolData)
       } else {
         researchStore.addOrUpdateToolCall(taskId, toolData)
+      }
+      // 统一有序工作流：任务主层/子代理时间线插入工具块
+      if (payload.subagentThreadId) {
+        const subagentContents = researchStore.getTaskSubagentContents(taskId)
+        const entry = subagentContents?.[payload.subagentThreadId]
+        if (entry) ensureToolBlock(entry, toolCallId)
+      } else {
+        const taskInfo = researchStore.getTaskStatus(taskId)
+        if (taskInfo) ensureToolBlock(taskInfo, toolCallId)
       }
       logger.info(`[Sync] task ${eventType}: taskId=${taskId}, tool=${payload.toolName}, toolCallId=${toolCallId}, mappedStatus=${mappedStatus}`)
     }

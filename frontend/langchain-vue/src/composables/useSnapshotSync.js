@@ -492,6 +492,9 @@ function createSnapshotSyncInstance({ kind, id }) {
       if (data.content !== undefined) {
         researchStore.setTaskStatus(id, { content: data.content })
       }
+      if (Array.isArray(data.blocks)) {
+        researchStore.setTaskStatus(id, { blocks: data.blocks })
+      }
       // 来源/关联会话补齐（ResearchTaskSerializer 同规则：session_id 非空 → chat）：
       // taskInfo.source 决定详情页来源标签；taskInfo.sessionId 决定 taskToolCalls 的
       // sessionStore 分支（聊天触发的深度研究必须从 session 消息读取工具卡/正文）。

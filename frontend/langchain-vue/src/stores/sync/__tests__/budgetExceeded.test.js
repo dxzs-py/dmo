@@ -26,6 +26,7 @@ vi.mock('element-plus', () => ({
 // router 的模块级依赖链（node 环境无 window，router 创建会抛异常）
 vi.mock('@/composables/useSubagents', () => ({
   scheduleSubagentsRefresh: vi.fn(),
+  applySubagentStatusUpdate: vi.fn(),
 }))
 
 const loggerSpies = []

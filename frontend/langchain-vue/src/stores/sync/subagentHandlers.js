@@ -1,5 +1,5 @@
 import { logger } from '@/utils/logger'
-import { scheduleSubagentsRefresh } from '@/composables/useSubagents'
+import { applySubagentStatusUpdate, scheduleSubagentsRefresh } from '@/composables/useSubagents'
 import { resolveStreamTargetMessage } from '@/utils/messageOperations'
 import { getSession } from './helpers'
 
@@ -8,25 +8,22 @@ import { getSession } from './helpers'
  *
  * 装配方式：由 handleSessionEvent.js 工厂内直接创建（与 toolCallHandler 一致）。
  *
- * 处理 3 个 session 频道事件（原实现位于 handleSessionEvent.js 内联，
+ * 处理 session 频道事件（原实现位于 handleSessionEvent.js 内联，
  * C5/cq-04 Task 2 下沉，行为保持）：
  * - stream_subagent_content：子代理图层正文/中间思考流式更新，按 subagentThreadId
  *   写入 message.subagentContents[threadId]
  * - subagent_status_change：子代理终态/挂起状态变更，触发子代理元数据刷新
- * - status_change：聊天关联深度研究任务状态实时推送（session 频道冗余路径，
- *   task 频道由 handleTaskEvent 处理）
  *
  * @param {Object} ctx - 依赖上下文
  * @param {Object} ctx.sessionStore - session store 实例
- * @param {Object} ctx.researchStore - research store 实例
  * @returns {{
  *   applySubagentContent: (sessionId: string, payload: Object) => void,
  *   handleSubagentStatusChange: (sessionId: string, payload: Object) => void,
- *   handleResearchStatusChange: (sessionId: string, payload: Object) => void,
+ *   handleBackgroundTaskUpdated: (sessionId: string, payload: Object) => void,
  * }}
  */
 export const createSubagentHandlers = (ctx) => {
-  const { sessionStore, researchStore } = ctx
+  const { sessionStore } = ctx
 
   /**
    * 应用子代理图层正文/中间思考事件（stream_subagent_content，session 频道）
@@ -64,7 +61,7 @@ export const createSubagentHandlers = (ctx) => {
 
     const content = data.content || ''
     const reasoningContent = data.reasoningContent || ''
-    if (!content && !reasoningContent) return
+    if (!content && !reasoningContent && !Array.isArray(data.blocks)) return
 
     // 动态初始化条目（快照帧先于 spawn 元数据到达的时序竞争防御）
     if (!targetMsg.subagentContents || typeof targetMsg.subagentContents !== 'object') {
@@ -74,6 +71,7 @@ export const createSubagentHandlers = (ctx) => {
     // 缺席元数据保留既有值（agentName/depth 由事件透传）。
     const entry = targetMsg.subagentContents[subagentThreadId] || { content: '', reasoningContent: '' }
     const nextEntry = { ...entry, content, reasoningContent }
+    if (Array.isArray(data.blocks)) nextEntry.blocks = data.blocks
     if (data.agentName) nextEntry.agentName = data.agentName
     if (typeof data.depth === 'number') nextEntry.depth = data.depth
     targetMsg.subagentContents[subagentThreadId] = nextEntry
@@ -108,34 +106,22 @@ export const createSubagentHandlers = (ctx) => {
    */
   const handleSubagentStatusChange = (sessionId, payload) => {
     if (payload.subagentThreadId) {
+      const status = payload.data?.status || payload.status || ''
+      // 先用事件携带的权威状态直接更新缓存（所有标签页同一 WS 事件即时一致），
+      // 再走去抖刷新补齐 resultPreview/task 等其余元数据。
+      applySubagentStatusUpdate({
+        threadId: payload.subagentThreadId,
+        status,
+        agentName: payload.data?.agentName || '',
+        messageId: payload.messageId || '',
+      })
       logger.info(
         `[Sync] 子代理状态变更: session=${sessionId}, subagent=${payload.subagentThreadId}, ` +
-        `status=${payload.data?.status || payload.status || '(unknown)'}`
+        `status=${status || '(unknown)'}`
       )
       // 父线程 id 取 payload.sourceId（深研=task_id，chat/learning=session_id），
       // 与 toolCallHandler 的拉取口径一致（chat 关联深研子代理挂在 research task 下）
       scheduleSubagentsRefresh(payload.sourceId || sessionId)
-    }
-  }
-
-  /**
-   * 处理聊天关联深度研究任务状态变更（status_change，session 频道冗余路径）
-   *
-   * 聊天关联深度研究任务状态实时推送（session + task 双频道，Task 4）。
-   * task 频道由 handleTaskEvent 处理；此处处理 session 频道冗余路径，
-   * 确保 ChatView 打开时 DeepResearchView 的 taskInfo 也实时更新。
-   * payload.source_id = task_id（DEEP_RESEARCH 来源）。
-   *
-   * @param {string} sessionId
-   * @param {Object} payload - toCamelCase 后：{ sourceId, status, ... }
-   */
-  const handleResearchStatusChange = (sessionId, payload) => {
-    if (payload.sourceId) {
-      researchStore.setTaskStatus(payload.sourceId, payload)
-      logger.info(
-        `[Sync] session status_change(关联研究): taskId=${payload.sourceId}, ` +
-        `status=${payload.status || 'unknown'}, session=${sessionId}`
-      )
     }
   }
 
@@ -181,6 +167,5 @@ export const createSubagentHandlers = (ctx) => {
     applySubagentContent,
     handleSubagentStatusChange,
     handleBackgroundTaskUpdated,
-    handleResearchStatusChange,
   }
 }

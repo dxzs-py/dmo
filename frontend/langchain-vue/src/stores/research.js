@@ -76,14 +76,15 @@ export const useResearchStore = defineStore('research', () => {
    * @param {string} content - 该子代理累积全量正文快照
    * @param {string} reasoningContent - 该子代理累积全量中间思考快照
    */
-  const setTaskSubagentContent = (taskId, subagentThreadId, content, reasoningContent) => {
+  const setTaskSubagentContent = (taskId, subagentThreadId, content, reasoningContent, blocks) => {
     if (!taskId || !subagentThreadId) return
     const task = _ensureTask(taskId)
-    if (!content && !reasoningContent) return
+    if (!content && !reasoningContent && !Array.isArray(blocks)) return
     // 整帧覆盖（阶段 2 BREAKING）：新对象替换，content/reasoningContent 为权威全量；
     // 与 chat 模块 applySubagentContent 同构（防共享引用隐患）。
     const entry = task.subagentContents.value[subagentThreadId] || { content: '', reasoningContent: '' }
     const nextEntry = { ...entry, content: content || '', reasoningContent: reasoningContent || '' }
+    if (Array.isArray(blocks)) nextEntry.blocks = blocks
     task.subagentContents.value = { ...task.subagentContents.value, [subagentThreadId]: nextEntry }
   }
 
@@ -118,8 +119,20 @@ export const useResearchStore = defineStore('research', () => {
   const {
     ensure: _ensureTaskInfo,
     get: getTaskStatus,
-    set: setTaskStatus,
+    set: _setTaskStatusRaw,
   } = createTerminalProtectedStatusMap({ logTag: 'Research', actionName: 'setTaskStatus' })
+
+  /**
+   * 写入任务状态（统一保证 taskId 字段存在）
+   *
+   * WS status_change / stream_event 等增量 patch 可能不含 taskId，直接落 store 会让
+   * 消费方（如 FileBrowser / 报告区）在初始 hydration 完成前拿到 task.taskId=undefined，
+   * 进而请求 /research/undefined/files/。此处于唯一写入口补齐 taskId。
+   */
+  const setTaskStatus = (taskId, fresh, options) => {
+    if (!taskId || !fresh || typeof fresh !== 'object') return null
+    return _setTaskStatusRaw(taskId, fresh.taskId ? fresh : { ...fresh, taskId }, options)
+  }
 
   /**
    * 从 stream_completed 实时事件更新任务状态
@@ -353,6 +366,9 @@ export const useResearchStore = defineStore('research', () => {
         reasoningContent: (local.reasoningContent?.length ?? 0) >= (entry.reasoningContent?.length ?? 0)
           ? (local.reasoningContent || '')
           : (entry.reasoningContent || ''),
+        blocks: (Array.isArray(entry.blocks) && entry.blocks.length >= (local.blocks?.length || 0))
+          ? entry.blocks
+          : (local.blocks || []),
         ...(entry.agentName ? { agentName: entry.agentName } : {}),
         ...(typeof entry.depth === 'number' ? { depth: entry.depth } : {}),
       }
@@ -402,13 +418,18 @@ export const useResearchStore = defineStore('research', () => {
     if (!taskId || !payload) return
     const taskRef = _ensureTaskInfo(taskId)
     if (!taskRef) return
-    const current = taskRef.value || {}
+    const current = taskRef.value || { taskId }
+    const data = payload.data || payload
     const reasoning = {
-      content: payload.data?.content || payload.content || '',
+      content: data.content || payload.content || '',
       source: payload.source || 'deep_thinking',
-      ...(payload.duration !== undefined && { duration: payload.duration }),
+      ...(typeof data.duration === 'number' && { duration: data.duration }),
     }
-    taskRef.value = { ...current, reasoning }
+    const next = { ...current, taskId, reasoning }
+    if (Array.isArray(data.blocks) && data.blocks.length > 0) {
+      next.blocks = data.blocks
+    }
+    taskRef.value = next
   }
 
   return {

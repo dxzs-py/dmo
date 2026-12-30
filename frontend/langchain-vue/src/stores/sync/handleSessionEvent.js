@@ -60,8 +60,8 @@ export const createHandleSessionEvent = (ctx) => {
   // 审批事件处理器（三模块共享，由 approvalHandler.js 工厂函数创建）
   const { handleApprovalEvent } = createHandleApprovalEvent({ sessionStore, approvalStore })
 
-  // 子代理 / 关联研究状态事件处理器（由 subagentHandlers.js 工厂函数创建）
-  const { applySubagentContent, handleSubagentStatusChange, handleBackgroundTaskUpdated, handleResearchStatusChange } = createSubagentHandlers({ sessionStore, researchStore })
+  // 子代理事件处理器（由 subagentHandlers.js 工厂函数创建）
+  const { applySubagentContent, handleSubagentStatusChange, handleBackgroundTaskUpdated } = createSubagentHandlers({ sessionStore })
 
   /**
    * 处理 session 通道事件（由 ChatView 等订阅方回调）
@@ -257,10 +257,6 @@ export const createHandleSessionEvent = (ctx) => {
         break
       case 'stream_completed':
         ctx.handleStreamCompleted(sessionId, payload)
-        break
-      // 聊天关联深度研究任务状态（session 频道冗余路径，见 subagentHandlers）
-      case EventType.TASK_STATUS_CHANGE: // 值 = 'status_change'（勿与 TASK_STATUS_CHANGED 混淆）
-        handleResearchStatusChange(sessionId, payload)
         break
       case 'stream_finalized':
         await ctx.handleStreamFinalized(sessionId, payload)

@@ -26,6 +26,7 @@ vi.mock('element-plus', () => ({
 
 vi.mock('@/composables/useSubagents', () => ({
   scheduleSubagentsRefresh: vi.fn(),
+  applySubagentStatusUpdate: vi.fn(),
 }))
 
 const loggerSpies = []

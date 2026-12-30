@@ -4,6 +4,7 @@ import { ElMessage, ElNotification } from 'element-plus'
 import { findMessageById, resolveStreamTargetMessage } from '@/utils/messageOperations'
 import { getSession, getCurrentVersion } from './helpers'
 import { finalizeToolCallsForResearchResult } from './messageIntegrity'
+import { applyReasoningEvent, applyBlocksSnapshot } from '@/utils/timeline'
 
 /**
  * @typedef {import('@/composables/useRealtimeSync').RealtimeEvent} RealtimeEvent
@@ -142,13 +143,33 @@ export const createStreamStateHandlers = (ctx) => {
       return
     }
 
+    // reasoning 事件：写入统一时间线（分段思考折叠 + 完成态）
+    if (eventType === 'stream_reasoning') {
+      const reasoningData = data || {}
+      applyReasoningEvent(message, reasoningData)
+      if (seq) message._lastStreamEventSeq = seq
+      return
+    }
+
+    // 正文快照：content + blocks 时间线快照同步更新
+    if (eventType === 'stream_content_update') {
+      const updateData = data || {}
+      const content = updateData.content
+      if (typeof content === 'string') {
+        sessionStore.updateMessageFieldByBackendId(sessionId, messageId, 'content', content)
+      }
+      if (Array.isArray(updateData.blocks)) {
+        applyBlocksSnapshot(message, updateData.blocks)
+      }
+      if (seq) message._lastStreamEventSeq = seq
+      return
+    }
+
     // event_type → field 映射
     const fieldMap = {
-      'stream_reasoning': 'reasoning',
       'stream_sources': 'sources',
       'stream_suggestions': 'suggestions',
       'stream_context': 'context',
-      'stream_content_update': 'content',
     }
     const field = fieldMap[eventType]
     if (!field) {
@@ -161,8 +182,7 @@ export const createStreamStateHandlers = (ctx) => {
       return
     }
 
-    // stream_content_update 事件取 data.content，其他事件取 data
-    const value = eventType === 'stream_content_update' ? data.content : data
+    const value = data
     sessionStore.updateMessageFieldByBackendId(sessionId, messageId, field, value)
 
     if (seq) message._lastStreamEventSeq = seq
@@ -298,8 +318,9 @@ export const createStreamStateHandlers = (ctx) => {
    * @param {Object} payload - toCamelCase 后：{ source, sourceId, messageId, sessionId, taskId, data: { content, duration, source } }
    */
   const applyStreamReasoning = (sessionId, payload) => {
-    const content = payload.data?.content || payload.content || ''
-    if (!content) return
+    const data = payload.data || payload || {}
+    const content = data.content || payload.content || ''
+    if (!content && !Array.isArray(data.blocks)) return
     const session = getSession(sessionStore, sessionId)
     // 定位收敛（spec 组 5）：精确按 messageId，兜底末条 assistant（原内联展开等价迁移）
     const targetMsg = resolveStreamTargetMessage(session, payload.messageId)
@@ -307,10 +328,7 @@ export const createStreamStateHandlers = (ctx) => {
       logger.debug(`[Sync] stream_reasoning 未找到目标消息: session=${sessionId}, message=${payload.messageId || '(兜底)'}`)
       return
     }
-    // duration 透传：进行中事件 duration 缺失/0 → 0（"正在思考"）；
-    // 完成事件（strategy.on_loop_success）携带实际思考秒数 → 原样透传。
-    const duration = payload.data?.duration ?? payload.duration ?? 0
-    targetMsg.reasoning = { content, duration }
+    applyReasoningEvent(targetMsg, data)
   }
 
   /**

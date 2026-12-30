@@ -1,4 +1,5 @@
 import { logger } from '@/utils/logger'
+import { ElNotification } from 'element-plus'
 import { getEventTaskId } from '@/utils/eventRouting'
 import { ResearchTaskStatus } from '@/types'
 import { TOOL_CALL_EVENT_TYPES, APPROVAL_EVENT_TYPES, EventType } from '@/types/realtimeEvents'
@@ -91,14 +92,11 @@ export const createHandleTaskEvent = (ctx) => {
       await handleToolCallEvent(null, taskId, payload, event.type, source)
       return
     }
-    // 审批事件路由：task 频道审批事件可能关联 chat 会话（聊天触发的深度研究），
-    // 后端 payload 携带 cross_module_id（= chat_session_id）。将其作为 sessionId
-    // 传入，使审批状态同步更新到消息 toolCalls（详情页展示数据源），
-    // 而非仅更新 pendingApprovals —— 否则详情页审批后展示状态不更新（"卡住"）。
-    // 独立深度研究（无 chat 关联，cross_module_id 为空）仍走 taskId 分支。
+    // 审批事件路由：研究审批归属研究任务域，sessionId 恒为 null，
+    // 统一由 approvalStore 路由到 researchStore（按 taskId 写入 toolCall.approval）。
     if (APPROVAL_EVENT_TYPES.has(event.type)) {
       await handleApprovalEvent(
-        payload.crossModuleId || null,
+        null,
         payload,
         event.type,
         { taskId, source, isReplay: event.isReplay === true }
@@ -168,8 +166,11 @@ export const createHandleTaskEvent = (ctx) => {
         const streamEventType = payload.eventType || payload.event_type
         const data = payload.data || payload
         if (streamEventType === 'stream_content_update') {
-          if (data.content) {
-            researchStore.setTaskStatus(taskId, { content: data.content })
+          const patch = {}
+          if (data.content) patch.content = data.content
+          if (Array.isArray(data.blocks) && data.blocks.length > 0) patch.blocks = data.blocks
+          if (Object.keys(patch).length > 0) {
+            researchStore.setTaskStatus(taskId, patch)
           }
         } else if (streamEventType === 'stream_reasoning') {
           researchStore.setTaskReasoning(taskId, payload)
@@ -182,7 +183,17 @@ export const createHandleTaskEvent = (ctx) => {
         const data = payload.data || payload
         const subagentThreadId = payload.subagentThreadId || data.subagentThreadId || ''
         if (subagentThreadId) {
-          researchStore.setTaskSubagentContent(taskId, subagentThreadId, data.content || '', data.reasoningContent || '')
+          if (Array.isArray(data.blocks)) {
+            researchStore.setTaskSubagentContent(
+              taskId,
+              subagentThreadId,
+              data.content || '',
+              data.reasoningContent || '',
+              data.blocks,
+            )
+          } else {
+            researchStore.setTaskSubagentContent(taskId, subagentThreadId, data.content || '', data.reasoningContent || '')
+          }
         }
         break
       }
@@ -199,6 +210,21 @@ export const createHandleTaskEvent = (ctx) => {
           scheduleSubagentsRefresh(payload.sourceId || taskId)
         }
         break
+      // 研究任务 Token 预算耗尽（task 频道）：向用户展示可见警告
+      case EventType.BUDGET_EXCEEDED: {
+        const data = payload.data || {}
+        const { usedTokens, budgetLimit } = data
+        const hasCounts = typeof usedTokens === 'number' && typeof budgetLimit === 'number' && budgetLimit > 0
+        const detail = hasCounts ? `（已用 ${usedTokens} / 上限 ${budgetLimit} tokens）` : ''
+        logger.warn(`[Sync] 研究任务 Token 预算耗尽: task=${taskId}, used=${usedTokens}, limit=${budgetLimit}`)
+        ElNotification({
+          title: 'Token 预算已达上限',
+          message: `研究任务 Token 预算已耗尽，本轮研究已自动停止${detail}。`,
+          type: 'warning',
+          duration: 8000,
+        })
+        break
+      }
       default:
         logger.debug(`[Sync] 未处理的 task 事件: ${event.type}`)
     }

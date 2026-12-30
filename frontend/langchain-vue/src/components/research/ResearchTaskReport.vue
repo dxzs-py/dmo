@@ -39,7 +39,7 @@
       </el-button>
       <!-- 在聊天中讨论：与"继续研究"一致，仅任务完成后可跳转讨论研究结果 -->
       <AiOpenInChat
-        v-if="task.status === ResearchTaskStatus.COMPLETED"
+        v-if="task.status === ResearchTaskStatus.COMPLETED && !hideOpenInChat"
         label="在聊天中讨论"
         @click="emit('open-in-chat')"
       />
@@ -114,6 +114,11 @@ defineProps({
   },
   /** 文档分析加载中 */
   docAnalysisLoading: {
+    type: Boolean,
+    default: false,
+  },
+  /** 嵌入聊天消息时隐藏"在聊天中讨论"（当前已在聊天中） */
+  hideOpenInChat: {
     type: Boolean,
     default: false,
   },

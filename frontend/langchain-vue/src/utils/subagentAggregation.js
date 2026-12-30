@@ -158,6 +158,7 @@ export function buildSubagentsFromMessage(message, metaList = []) {
       toolCalls: subToolCalls,
       content: contentEntry.content || '',
       reasoningContent: contentEntry.reasoningContent || '',
+      blocks: contentEntry.blocks || [],
     })
   }
 

@@ -242,8 +242,11 @@ function _mergeConsecutiveAssistantMessages(messages) {
       const isPlaceholder = !_hasContent(msg) && !_hasToolCalls(msg)
       if ((isPlaceholder || (_hasToolCalls(msg) && !_hasContent(msg))) && nextMsg.role === 'assistant') {
         const merged = { ...msg }
-        // 合并 content
+        // 合并 content + blocks（时间线按顺序拼接）
         merged.content = nextMsg.content || msg.content || ''
+        if (Array.isArray(nextMsg.blocks) && nextMsg.blocks.length > 0) {
+          merged.blocks = [...(merged.blocks || []), ...nextMsg.blocks]
+        }
         // 合并 tool_calls：将两条消息的 tool_calls 去重合并（修复：原逻辑因 merged
         // 浅拷贝了 msg.tool_calls 导致 !_hasToolCalls(merged) 永远为 false，
         // nextMsg.tool_calls 被丢弃，刷新后只保留第一条消息的 tool_calls）
@@ -255,7 +258,7 @@ function _mergeConsecutiveAssistantMessages(messages) {
           merged.toolCalls = [...(merged.toolCalls || []), ...nextToolCalls]
         }
         // 合并其他字段（plan, reasoning 等）
-        for (const field of ['researchTaskId', 'reasoning', 'suggestions', 'sources', 'plan',
+        for (const field of ['researchTaskId', 'reasoning', 'blocks', 'suggestions', 'sources', 'plan',
           'model', 'streamState', 'isStreaming', 'researchContext', 'subagentContents', 'backgroundTasks']) {
           if (!merged[field] && nextMsg[field]) {
             merged[field] = nextMsg[field]
@@ -335,6 +338,7 @@ export function transformBackendMessageToFrontend(msg) {
       toolCalls: v.toolCalls || [],
       subagentContents: v.subagentContents || {},
       reasoning: v.reasoning || null,
+      blocks: Array.isArray(v.blocks) ? v.blocks : [],
       suggestions: v.suggestions || null,
       context: v.context || null,
     }))
@@ -347,6 +351,7 @@ export function transformBackendMessageToFrontend(msg) {
       toolCalls: msgObj.toolCalls || [],
       subagentContents: msgObj.subagentContents || {},
       reasoning: msgObj.reasoning || null,
+      blocks: Array.isArray(msgObj.blocks) ? msgObj.blocks : [],
       suggestions: msgObj.suggestions || null,
       context: msgObj.context || null,
     }
@@ -386,6 +391,9 @@ export function transformBackendMessageToFrontend(msg) {
       || toolCalls.find(tc => tc.approval)?.approval?.state
       || null,
     reasoning: msgObj.reasoning || activeVersion.reasoning || null,
+    blocks: Array.isArray(msgObj.blocks) && msgObj.blocks.length > 0
+      ? msgObj.blocks
+      : (Array.isArray(activeVersion.blocks) ? activeVersion.blocks : []),
     suggestions: msgObj.suggestions || activeVersion.suggestions || null,
     context: activeVersion.context || msgObj.context || null,
     attachmentIds: msgObj.attachmentIds || [],
@@ -417,6 +425,7 @@ export function transformFrontendMessageToBackend(msg) {
         toolCalls: v.toolCalls || [],
         subagentContents: v.subagentContents || {},
         reasoning: v.reasoning || {},
+        blocks: Array.isArray(v.blocks) ? v.blocks : [],
         suggestions: v.suggestions || [],
         context: v.context || {},
       }))
@@ -428,6 +437,7 @@ export function transformFrontendMessageToBackend(msg) {
         toolCalls: msg.toolCalls || [],
         subagentContents: msg.subagentContents || {},
         reasoning: msg.reasoning || {},
+        blocks: Array.isArray(msg.blocks) ? msg.blocks : [],
         suggestions: msg.suggestions || [],
         context: msg.context || {},
       }]

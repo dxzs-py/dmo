@@ -13,7 +13,6 @@ import { useChatUI } from '../composables/useChatUI'
 import { useChatCommands } from '../composables/useChatCommands'
 import { useChatKeyboard } from '../composables/useChatKeyboard'
 import { useRealtimeSync } from '../composables/useRealtimeSync'
-import { useResearchApprovalListener } from '../composables/useResearchApprovalListener'
 import { useSandboxAvailability } from '../composables/useSandboxAvailability'
 import { getSessionSnapshot } from '../api/realtime'
 import { chatAPI } from '../api/chat'
@@ -107,7 +106,6 @@ const handleRemoveArtifact = (index) => {
 }
 
 // --- 深度研究 SSE 重连（刷新/新浏览器恢复审批监听） ---
-const { connectResearchSSE, disconnectResearchSSE } = useResearchApprovalListener()
 
 // --- 沙箱全局可用性（后端 AI 设置接口 sandbox_enabled；false 时深研模式沙箱开关置灰） ---
 const { sandboxEnabled, loadSandboxStatus } = useSandboxAvailability()
@@ -274,12 +272,8 @@ const initChatView = async () => {
     inputMessage.value = queryMessage
   }
 
-  // 深度研究 SSE 重连：若当前会话仍有运行中的研究任务，重建 SSE
-  // 以补全历史审批（approval_history）并监听任务状态（status_change）；
-  // 实时审批事件仍由 WebSocket 通道推送，不经过 SSE。
-  if (chatDeepResearchStore.researchTaskId) {
-    connectResearchSSE(chatDeepResearchStore.researchTaskId)
-  }
+  // 深度研究任务状态与审批由内嵌 ResearchTaskWorkspace 经 task 频道 + getStatus 快照恢复，
+  // 聊天页不再单独建立研究 SSE 连接。
 
   // 订阅当前会话的 WebSocket 事件（初始会话）
   if (sessionStore.currentSessionId) {
@@ -314,19 +308,17 @@ const initChatView = async () => {
 onActivated(initChatView)
 
 onUnmounted(() => {
-  disconnectResearchSSE()
   unsubscribeFromSessionEvents()
 })
 
 // keep-alive 缓存生效后组件离开路由不卸载（onUnmounted 不触发），
-// 需在停用时显式清理 SSE/WS 订阅，避免后台资源浪费与订阅泄漏
+// 需在停用时显式清理 WS 订阅，避免后台资源浪费与订阅泄漏
 onDeactivated(() => {
-  disconnectResearchSSE()
   unsubscribeFromSessionEvents()
 })
 
 // 会话切换防抖：快速切换时只执行最后一次，避免请求风暴
-// （loadSessionAttachments + restoreFromSession + connectResearchSSE 各触发 HTTP/SSE 请求）
+// （loadSessionAttachments + restoreFromSession 各触发 HTTP 请求）
 // 200ms 对用户无感知，但能有效抑制连续点击会话列表产生的 N 倍请求
 watchDebounced(
   () => sessionStore.currentSessionId,
@@ -334,17 +326,12 @@ watchDebounced(
     if (newId !== oldId) {
       // 取消订阅旧会话的 WebSocket 事件
       unsubscribeFromSessionEvents()
-      // 切换会话时断开旧的深度研究 SSE 连接
-      disconnectResearchSSE()
       if (newId) {
         await loadSessionAttachments(newId)
         // 切换会话时恢复该会话的待审批状态
         approvalStore.restoreFromSession(newId)
-        // 如果新会话有进行中的深度研究任务，自动建立 SSE 连接
+        // 如果新会话有进行中的深度研究任务，恢复研究上下文
         chatDeepResearchStore.restoreChatResearchContext(newId)
-        if (chatDeepResearchStore.researchTaskId) {
-          connectResearchSSE(chatDeepResearchStore.researchTaskId)
-        }
         // 订阅新会话的 WebSocket 事件
         subscribeToSessionEvents(newId)
       } else {

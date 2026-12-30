@@ -199,6 +199,7 @@ export const createVersionFlowSlice = (sessionList, runtimeDeps) => {
       message.plan = version.plan
       message.toolCalls = version.toolCalls
       message.reasoning = version.reasoning
+      message.blocks = Array.isArray(version.blocks) ? version.blocks : []
       message.suggestions = version.suggestions
       message.context = version.context
       message.attachmentIds = version.attachmentIds || message.attachmentIds

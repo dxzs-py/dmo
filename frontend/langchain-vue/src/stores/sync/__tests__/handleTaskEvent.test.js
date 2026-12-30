@@ -18,6 +18,7 @@ import { createHandleTaskEvent } from '../handleTaskEvent.js'
 
 vi.mock('@/composables/useSubagents', () => ({
   scheduleSubagentsRefresh: vi.fn(),
+  applySubagentStatusUpdate: vi.fn(),
 }))
 
 // 抑制被测模块的 logger 输出；直接 spy logger 对象避免依赖 import.meta.env.DEV

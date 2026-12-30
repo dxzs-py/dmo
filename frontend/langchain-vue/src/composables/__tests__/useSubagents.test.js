@@ -24,7 +24,7 @@ vi.mock('@/api/subagent', () => ({
 }))
 
 import { getSubagents } from '@/api/subagent'
-import { subagentsMetaMap, useSubagents, scheduleSubagentsRefresh } from '../useSubagents.js'
+import { subagentsMetaMap, useSubagents, scheduleSubagentsRefresh, applySubagentStatusUpdate } from '../useSubagents.js'
 
 // 三层嵌套树：root → B1/B2 → C1（服务端 recursive=true 单请求返回全树）
 const FULL_TREE = [
@@ -150,5 +150,50 @@ describe('scheduleSubagentsRefresh - 去抖合并单请求', () => {
     expect(getSubagents).toHaveBeenCalledTimes(2)
     expect(getSubagents).toHaveBeenNthCalledWith(1, 'session-a', true)
     expect(getSubagents).toHaveBeenNthCalledWith(2, 'session-b', true)
+  })
+})
+
+describe('applySubagentStatusUpdate - 状态事件直写缓存', () => {
+  it('事件状态直接写入缓存并补齐归属消息与名称', () => {
+    applySubagentStatusUpdate({
+      threadId: 'sub-x',
+      status: 'completed',
+      agentName: 'echo-runner',
+      messageId: 'msg-9',
+    })
+
+    expect(subagentsMetaMap.value['sub-x']).toMatchObject({
+      threadId: 'sub-x',
+      status: 'completed',
+      agentName: 'echo-runner',
+      assistantMessageId: 'msg-9',
+    })
+  })
+
+  it('保留已有元数据字段，仅更新状态', () => {
+    subagentsMetaMap.value = {
+      'sub-x': { threadId: 'sub-x', status: 'running', task: '旧任务', assistantMessageId: 'msg-9' },
+    }
+
+    applySubagentStatusUpdate({ threadId: 'sub-x', status: 'failed' })
+
+    expect(subagentsMetaMap.value['sub-x']).toMatchObject({
+      status: 'failed',
+      task: '旧任务',
+      assistantMessageId: 'msg-9',
+    })
+  })
+
+  it('先发起后返回的旧拉取响应不覆盖事件直写的新状态', async () => {
+    let resolveFetch
+    getSubagents.mockReturnValue(new Promise((resolve) => { resolveFetch = resolve }))
+    const { fetchSubagents } = useSubagents()
+
+    const pending = fetchSubagents('session-root')
+    applySubagentStatusUpdate({ threadId: 'sub-x', status: 'completed' })
+    resolveFetch(okResponse([{ threadId: 'sub-x', status: 'running', task: '旧任务' }]))
+    await pending
+
+    expect(subagentsMetaMap.value['sub-x'].status).toBe('completed')
   })
 })

@@ -1,8 +1,6 @@
 <script setup>
 import { ref, watch, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import { ChatDotRound, ArrowDown } from '@element-plus/icons-vue'
-import { DynamicScroller, DynamicScrollerItem } from 'vue-virtual-scroller'
-import 'vue-virtual-scroller/dist/vue-virtual-scroller.css'
 import ChatMessage from './ChatMessage.vue'
 import AiShimmer from '../ai-elements/AiShimmer.vue'
 import AiLoader from '../ai-elements/AiLoader.vue'
@@ -58,8 +56,29 @@ const emit = defineEmits({
 })
 
 const messagesContainer = ref(null)
-const virtualScrollerRef = ref(null)
 const isScrolled = ref(false)
+
+/**
+ * 按用户轮次分组：同一用户消息 + 其后的所有 assistant 消息（含后台任务完成后的
+ * 自动续跑）归属单个有序工作流容器，过程与正文在容器内按时间线顺序展示。
+ */
+const turns = computed(() => {
+  const result = []
+  let current = null
+  props.messages.forEach((msg, index) => {
+    if (msg.role === 'system') return
+    if (msg.role === 'user' || !current) {
+      current = { key: msg.id || `turn-${index}`, user: null, responses: [] }
+      result.push(current)
+    }
+    if (msg.role === 'user') {
+      current.user = { message: msg, index }
+    } else {
+      current.responses.push({ message: msg, index })
+    }
+  })
+  return result
+})
 
 // 自动跟随滚动状态机（audit UX-05）：距底阈值内才自动滚底，用户上翻超出阈值后
 // 暂停自动滚动并展示"回到底部"浮标，手动滚回底部附近自动恢复跟随
@@ -73,24 +92,12 @@ const {
   handleMessagesRemoved,
 } = useAutoFollowScroll()
 
-const shouldUseVirtualScroll = computed(() => {
-  return props.messages.length > props.virtualScrollThreshold
-})
-
-/** 当前滚动容器：虚拟滚动取 DynamicScroller 根元素，普通模式取外层容器 */
-const getScrollContainer = () => {
-  return shouldUseVirtualScroll.value ? virtualScrollerRef.value?.$el : messagesContainer.value
-}
+/** 当前滚动容器（统一使用外层容器） */
+const getScrollContainer = () => messagesContainer.value
 
 const scrollToBottom = (behavior = 'smooth') => {
   nextTick(() => {
-    if (shouldUseVirtualScroll.value && virtualScrollerRef.value?.$el) {
-      const el = virtualScrollerRef.value.$el
-      el.scrollTo({
-        top: el.scrollHeight,
-        behavior: props.messages.length > 50 ? 'instant' : behavior,
-      })
-    } else if (messagesContainer.value) {
+    if (messagesContainer.value) {
       messagesContainer.value.scrollTo({
         top: messagesContainer.value.scrollHeight,
         behavior: props.messages.length > 50 ? 'instant' : behavior,
@@ -267,58 +274,20 @@ const handleSuggestionClick = (suggestion) => {
       </div>
       
       <div v-else class="messages-list" role="log" aria-live="polite">
-        <DynamicScroller
-          v-if="shouldUseVirtualScroll"
-          ref="virtualScrollerRef"
-          class="virtual-scroller"
-          :items="messages"
-          :min-item-size="200"
-          key-field="id"
-          :buffer="400"
-          @scroll="handleScroll"
-        >
-          <template #default="{ item: msg, index: msgIndex, active }">
-            <DynamicScrollerItem
-              :item="msg"
-              :active="active"
-              :data-index="msgIndex"
-              class="virtual-item"
-            >
-              <div class="message-wrapper">
-                <ChatMessage
-                  :message="msg"
-                  :index="msgIndex"
-                  :is-last="msgIndex === messages.length - 1"
-                  :is-loading="isLoading"
-                  :is-streaming="isStreaming"
-                  :is-selected="selectedMessageId && msg.id === selectedMessageId"
-                  :show-debug="showDebug"
-                  @regenerate="(idx) => emit('regenerate', idx)"
-                  @click="(message) => emit('message-click', message)"
-                  @delete="(payload) => emit('message-delete', payload)"
-                  @continue-research="(taskId) => emit('continue-research', taskId)"
-                  @approve="(message) => emit('approve', message)"
-                  @reject="(message) => emit('reject', message)"
-                />
-              </div>
-            </DynamicScrollerItem>
-          </template>
-        </DynamicScroller>
-
-        <TransitionGroup v-else name="slide-up" tag="div" class="messages-list-inner">
+        <TransitionGroup name="slide-up" tag="div" class="messages-list-inner">
           <div
-            v-for="(msg, msgIndex) in messages"
-            :key="msg.id || msgIndex"
-            class="message-wrapper"
-            style="content-visibility: auto; contain-intrinsic-size: auto 200px;"
+            v-for="turn in turns"
+            :key="turn.key"
+            class="chat-turn"
           >
             <ChatMessage
-              :message="msg"
-              :index="msgIndex"
-              :is-last="msgIndex === messages.length - 1"
+              v-if="turn.user"
+              :message="turn.user.message"
+              :index="turn.user.index"
+              :is-last="turn.user.index === messages.length - 1"
               :is-loading="isLoading"
               :is-streaming="isStreaming"
-              :is-selected="selectedMessageId && msg.id === selectedMessageId"
+              :is-selected="selectedMessageId && turn.user.message.id === selectedMessageId"
               :show-debug="showDebug"
               @regenerate="(idx) => emit('regenerate', idx)"
               @click="(message) => emit('message-click', message)"
@@ -327,6 +296,25 @@ const handleSuggestionClick = (suggestion) => {
               @approve="(message) => emit('approve', message)"
               @reject="(message) => emit('reject', message)"
             />
+            <div v-if="turn.responses.length" class="assistant-workflow">
+              <ChatMessage
+                v-for="entry in turn.responses"
+                :key="entry.message.id || entry.index"
+                :message="entry.message"
+                :index="entry.index"
+                :is-last="entry.index === messages.length - 1"
+                :is-loading="isLoading"
+                :is-streaming="isStreaming"
+                :is-selected="selectedMessageId && entry.message.id === selectedMessageId"
+                :show-debug="showDebug"
+                @regenerate="(idx) => emit('regenerate', idx)"
+                @click="(message) => emit('message-click', message)"
+                @delete="(payload) => emit('message-delete', payload)"
+                @continue-research="(taskId) => emit('continue-research', taskId)"
+                @approve="(message) => emit('approve', message)"
+                @reject="(message) => emit('reject', message)"
+              />
+            </div>
           </div>
         </TransitionGroup>
         
@@ -336,7 +324,7 @@ const handleSuggestionClick = (suggestion) => {
           </div>
           <div class="message-content">
             <div class="message-role">AI助手</div>
-            <div class="message-text">
+            <div class="loading-message-text">
               <AiLoader type="dots" size="small" text="AI 正在思考..." />
               <AiShimmer class="loading-shimmer" />
             </div>
@@ -550,6 +538,19 @@ const handleSuggestionClick = (suggestion) => {
   flex-direction: column;
 }
 
+.chat-turn {
+  margin-bottom: 20px;
+}
+
+.chat-turn .message.user {
+  margin-bottom: 10px;
+}
+
+.assistant-workflow {
+  display: flex;
+  flex-direction: column;
+}
+
 .virtual-scroller {
   height: 100%;
   overflow-y: auto;
@@ -611,7 +612,7 @@ const handleSuggestionClick = (suggestion) => {
   font-weight: 500;
 }
 
-.message-text {
+.loading-message-text {
   background: var(--card);
   border-radius: var(--radius-lg);
   padding: 14px 18px;

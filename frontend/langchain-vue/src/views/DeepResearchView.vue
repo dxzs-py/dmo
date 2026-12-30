@@ -109,27 +109,13 @@
         </el-form>
       </el-card>
 
-      <ResearchTaskDetail
-        v-if="showTaskDetail && task"
-        :task="task"
-        :main-content="taskContent"
-        :progress-message="progressMessage"
-        :elapsed-seconds="elapsedSeconds"
-        :tool-calls="taskToolCalls"
-        :subagent-contents="taskSubagentContents"
-        :doc-analysis-file="docAnalysisFile"
-        :doc-analysis-content="docAnalysisContent"
-        :doc-analysis-loading="docAnalysisLoading"
-        :reasoning="reasoning"
-        :cancel-loading="cancelTaskLoading"
+      <ResearchTaskWorkspace
+        v-if="showTaskDetail && currentTaskId"
+        :task-id="currentTaskId"
         @back="showTaskDetail = false"
         @view-task="viewTask"
         @open-continue-dialog="openContinueDialog"
         @open-in-chat="openInChat"
-        @load-doc-analysis="loadDocAnalysis"
-        @approve="handleApprove"
-        @reject="handleReject"
-        @cancel="handleCancelTask"
       />
 
       <el-card v-else class="task-list-card">
@@ -205,33 +191,24 @@ import { Loading } from '@element-plus/icons-vue'
 import TaskList from '../components/chat/TaskList.vue'
 import ModelSelector from '../components/common/ModelSelector.vue'
 import ToolSelector from '../components/chat/ToolSelector.vue'
-import ResearchTaskDetail from '../components/research/ResearchTaskDetail.vue'
+import ResearchTaskWorkspace from '../components/research/ResearchTaskWorkspace.vue'
 import ContinueResearchDialog from '../components/research/ContinueResearchDialog.vue'
 import { useResearchSettingsStore } from '../stores/researchSettings'
-import { useSessionStore } from '../stores/session'
-import { useApprovalStore } from '../stores/approval'
 import { useResearchStore } from '../stores/research'
 import { formatFileSize, getQueryParam } from '../utils/format'
-import { confirmAction } from '../utils/dialog'
 import { logger } from '../utils/logger'
-import { getInterruptId } from '../utils/messageOperations'
 import { useApiTask } from '@/composables/useApiTask'
-import { useTaskRealtimeSync } from '@/composables/useTaskRealtimeSync'
 import { useTaskListRealtimeSync } from '@/composables/useTaskListRealtimeSync'
-import { useDeepResearchPolling } from '@/composables/useDeepResearchPolling'
 import { useDeepResearchKnowledge } from '@/composables/useDeepResearchKnowledge'
 import { useSandboxAvailability } from '@/composables/useSandboxAvailability'
-import { useSSEStream } from '@/composables/useSSEStream'
 import { buildResearchStartPayload } from '@/utils/researchPayload'
 import { ResearchTaskStatus } from '@/types'
-import { EventType } from '@/types/realtimeEvents'
 
 // 根因 C 解耦：深度研究模块使用独立设置 store，
 // 与聊天模块的全局 modelStore（模型/深度思考/参数）完全独立
 const researchSettings = useResearchSettingsStore()
 // 通过 provide/inject 传递给 ModelSelector（避免 Pinia store 经 props 代理导致渲染异常）
 provide('modelSettingsStore', researchSettings)
-const approvalStore = useApprovalStore()
 const researchStore = useResearchStore()
 
 const router = useRouter()
@@ -239,120 +216,24 @@ const route = useRoute()
 const currentTaskId = ref(null)
 const task = computed(() => researchStore.getTaskStatus(currentTaskId.value))
 
-/** 当前任务推理内容（来自 stream_reasoning WebSocket 事件） */
-const reasoning = computed(() => task.value?.reasoning || null)
-
-/** 当前任务的工具调用历史列表 */
-const taskToolCalls = computed(() => {
-  const currentTask = task.value
-  if (!currentTask?.taskId) return []
-
-  // 优先从 sessionStore 读取（聊天触发的深度研究，有 session_id 关联）
-  const chatSessionId = currentTask.sessionId || currentTask.chatSessionId
-  if (chatSessionId) {
-    const sessionStore = useSessionStore()
-    const messages = sessionStore.getSessionMessages(chatSessionId)
-    // 精确匹配当前深度研究任务关联的消息（researchTaskId === taskId），
-    // 而非"第一个带 toolCalls 的消息"——避免同会话其他消息
-    // （如代理模式的工具调用）污染深度研究详情。
-    const researchMsg = [...messages].reverse().find(msg => msg.researchTaskId === currentTask.taskId)
-    if (researchMsg?.toolCalls && researchMsg.toolCalls.length > 0) {
-      return researchMsg.toolCalls
-    }
-  }
-
-  // 回退到 researchStore（独立深度研究任务）
-  return researchStore.getToolCalls(currentTask.taskId)
-})
-
-/** 主 agent 累计正文（与 taskToolCalls 同源，session 消息优先，researchStore 回退）：
- * 聊天触发的深度研究，正文权威源是关联 ChatMessage.content（实时写入）；
- * researchStore.taskInfo.content 依赖 task 频道 stream_content_update 事件，
- * 详情页晚订阅时可能缺失 → position 切段全部退化为"追加末尾"按 position 重排导致乱序。 */
-const taskContent = computed(() => {
-  const currentTask = task.value
-  if (!currentTask?.taskId) return ''
-  const chatSessionId = currentTask.sessionId || currentTask.chatSessionId
-  if (chatSessionId) {
-    const sessionStore = useSessionStore()
-    const messages = sessionStore.getSessionMessages(chatSessionId)
-    const researchMsg = [...messages].reverse().find(msg => msg.researchTaskId === currentTask.taskId)
-    if (researchMsg?.content) return researchMsg.content
-  }
-  return currentTask.content || ''
-})
-
-/** 当前任务的子代理图层正文/思考索引（Agent 图层嵌套规范 Task 8.3）：
- *  与 taskToolCalls 同源（session 消息优先，researchStore 回退），
- *  保证图层树正文与工具归属一致。 */
-const taskSubagentContents = computed(() => {
-  const currentTask = task.value
-  if (!currentTask?.taskId) return {}
-
-  const chatSessionId = currentTask.sessionId || currentTask.chatSessionId
-  if (chatSessionId) {
-    const sessionStore = useSessionStore()
-    const messages = sessionStore.getSessionMessages(chatSessionId)
-    const researchMsg = [...messages].reverse().find(msg => msg.researchTaskId === currentTask.taskId)
-    if (researchMsg?.subagentContents && typeof researchMsg.subagentContents === 'object') {
-      return researchMsg.subagentContents
-    }
-  }
-
-  return researchStore.getTaskSubagentContents(currentTask.taskId)
-})
 const showTaskDetail = ref(false)
 const taskListRef = ref(null)
-const progressMessage = ref('')
 const showFileSearch = ref(false)
 const fileSearchQuery = ref('')
 const fileSearchResults = ref([])
 const fileSearchSearched = ref(false)
 
-// 知识库加载/过滤与文档分析（useDeepResearchKnowledge，实例安全：
-// useApiTask 托管 loading/error + 代际 token，卸载自动作废 pending）
+// 知识库加载/过滤（主表单与续研对话框共用数据源）
 const {
   kbSearchQuery,
   filteredKnowledgeBases,
   kbLoading,
   refreshKnowledgeBases,
   filterKnowledgeBases,
-  docAnalysisContent,
-  docAnalysisFile,
-  docAnalysisLoading,
-  loadDocAnalysis,
-  checkDocAnalysisFile,
-  autoLoadDocAnalysis,
 } = useDeepResearchKnowledge({ task })
 
 const continueDialogVisible = ref(false)
 const continueParentTask = ref(null)
-
-// SSE 连接骨架委托 useSSEStream（AbortController/活跃标志/读流循环/清理统一封装；
-// onEvent 惰性转发 handleSSEEvent，避免定义顺序 TDZ）
-const sseStream = useSSEStream({ onEvent: (data) => handleSSEEvent(data) })
-
-// 任务轮询/用时计时（useDeepResearchPolling，实例安全：
-// 无模块级可变状态、卸载自动清理全部 timer；审批恢复轮询 watch 在 composable 内注册）
-const {
-  elapsedSeconds,
-  isTerminalStatus,
-  stopPolling,
-  startPolling,
-  startElapsedTimer,
-  stopElapsedTimer,
-  resetPollingState,
-} = useDeepResearchPolling({
-  task,
-  currentTaskId,
-  setTaskStatus: researchStore.setTaskStatus,
-  getPendingApprovalsSize: () => approvalStore.pendingApprovals.size,
-  // 任务转入终态：文档分析文件清理 + 自动加载（原 pollTaskStatus 终态分支）
-  onTerminal: () => {
-    checkDocAnalysisFile()
-    autoLoadDocAnalysis()
-  },
-})
 
 const researchForm = reactive({
   query: '',
@@ -399,83 +280,6 @@ const onModelChange = ({ providerId, modelName }) => {
   researchForm.modelName = modelName
 }
 
-// 实时审批事件由 WebSocket 处理（syncStore.handleRealtimeEvent），
-// SSE 仅处理 approval_history（初始历史加载），故不再需要本地 handleApprovalEvent 桥接。
-
-/** 审批执行成功标记：executeApproval 从不 rethrow（业务失败内部消化后正常 resolve），
- * 用显式标记区分 resolve 与 reject（后者仅在 store 内部代码崩溃时发生） */
-const APPROVAL_EXECUTED = 'approval-executed'
-
-const {
-  run: runExecuteApproval,
-  error: approvalError,
-} = useApiTask(
-  async ({ approval, approved, userInput, options }) => {
-    await approvalStore.executeApproval(approval, approved, userInput, options)
-    return APPROVAL_EXECUTED
-  },
-  {
-    loading: false,
-    showErrorToast: false,
-  }
-)
-
-/** 审批执行失败后恢复审批状态（executeApproval 内部 catch 已恢复 pendingApprovals，此处同步 session store） */
-const restoreApprovalState = (approval, interruptId) => {
-  const sessionStore = useSessionStore()
-  const sid = sessionStore.currentSessionId
-  if (sid) {
-    sessionStore.updateToolCallApprovalState(sid, interruptId, 'pending')
-    sessionStore.setApprovalToLastMessage(sid, { ...approval, state: 'pending' })
-  }
-}
-
-// 确认审批（ToolCallCard emit 的参数是 toolCall 对象）
-const handleApprove = async (toolCallData) => {
-  const approval = toolCallData.approval || toolCallData
-  const interruptId = getInterruptId(approval) || toolCallData.id
-  const userInput = toolCallData._userInput
-
-  // 防重复：如果正在处理中，忽略（executeApproval 内部也有防重复，此处提前拦截避免无效调用）
-  const entry = approvalStore.pendingApprovals.get(interruptId)
-  if (entry?.approvalData?.state === 'processing') return
-
-  const result = await runExecuteApproval({
-    approval,
-    approved: true,
-    userInput,
-    options: { taskId: task.value?.taskId },
-  })
-  if (result === APPROVAL_EXECUTED) {
-    ElMessage.success('已确认操作')
-  } else if (approvalError.value) {
-    restoreApprovalState(approval, interruptId)
-    ElMessage.error('确认操作失败')
-  }
-}
-
-// 拒绝审批（ToolCallCard emit 的参数是 toolCall 对象）
-const handleReject = async (toolCallData) => {
-  const approval = toolCallData.approval || toolCallData
-  const interruptId = getInterruptId(approval) || toolCallData.id
-
-  // 防重复：如果正在处理中，忽略
-  const entry = approvalStore.pendingApprovals.get(interruptId)
-  if (entry?.approvalData?.state === 'processing') return
-
-  const result = await runExecuteApproval({
-    approval,
-    approved: false,
-    options: { taskId: task.value?.taskId },
-  })
-  if (result === APPROVAL_EXECUTED) {
-    ElMessage.info('已拒绝操作')
-  } else if (approvalError.value) {
-    restoreApprovalState(approval, interruptId)
-    ElMessage.error('拒绝操作失败')
-  }
-}
-
 const {
   run: runStartResearch,
   loading: startResearchLoading,
@@ -496,12 +300,6 @@ const {
       researchStore.setTaskStatus(currentTaskId.value, taskData, { force: true })
       showTaskDetail.value = true
       ElMessage.success('研究任务已启动')
-
-      stopPolling()
-      startElapsedTimer()
-      // 启动新任务后立即订阅 WebSocket 实时事件，避免在用户切走再回来前丢失事件
-      subscribeRealtimeForTask(task.value)
-      connectSSE(task.value.taskId)
     },
     onError: (error) => {
       logger.error('启动研究任务失败:', error)
@@ -520,108 +318,9 @@ const startResearch = () => {
     ElMessage.warning('请输入研究主题')
     return
   }
-
   currentTaskId.value = null
-  resetPollingState()
-  checkDocAnalysisFile()
-
   return runStartResearch()
 }
-
-const connectSSE = async (taskId) => {
-  sseStream.abort()
-  const result = await sseStream.start((signal) =>
-    deepResearchAPI.streamFetch(taskId, { signal })
-  )
-
-  if (result.status === 'aborted') return
-  if (result.status === 'error') {
-    logger.error('SSE连接失败，回退到轮询:', result.error)
-  }
-  // 回退轮询：completed 仅在流未被主动关闭（active）时回退（对齐原
-  // sseReaderActive 检查）；error 与原实现一致，不检查 active 直接按任务状态判断
-  const shouldFallback = result.status === 'error'
-    || (result.status === 'completed' && result.active)
-  if (shouldFallback && task.value && !isTerminalStatus(task.value.status)) {
-    startPolling()
-  }
-}
-
-const handleSSEEvent = (sseData) => {
-  // 命名边界：readSSEStream 已统一调用 parseProtocolEvent 完成转换
-  // （toCamelCase + type 还原为后端原始 snake_case 协议路由标识符），
-  // 消费方只拿已转换对象，case 分支字段访问均为 camelCase。
-  switch (sseData.type) {
-    case 'connected':
-      progressMessage.value = '已连接，等待研究启动...'
-      break
-    case EventType.TASK_STATUS_CHANGE: // 值 = 'status_change'
-      if (currentTaskId.value) {
-        const updateData = { status: sseData.status }
-        if (sseData.finalReport) {
-          updateData.finalReport = sseData.finalReport
-        }
-        researchStore.setTaskStatus(currentTaskId.value, updateData)
-        progressMessage.value = sseData.message || ''
-      }
-      if (
-        sseData.status === ResearchTaskStatus.COMPLETED
-        || sseData.status === ResearchTaskStatus.FAILED
-        || sseData.status === ResearchTaskStatus.CANCELLED
-      ) {
-        closeSSE()
-        stopElapsedTimer()
-        // 主动获取完整任务数据，确保 final_report、files 等字段不丢失
-        if (sseData.status === ResearchTaskStatus.COMPLETED && task.value?.taskId) {
-          deepResearchAPI.getStatus(task.value.taskId).then(resp => {
-            const fresh = resp.data?.data || resp.data
-            if (fresh) {
-              researchStore.setTaskStatus(currentTaskId.value, fresh)
-            }
-          }).catch(() => {})
-        }
-        checkDocAnalysisFile()
-        autoLoadDocAnalysis()
-      }
-      break
-    case 'done':
-      closeSSE()
-      stopElapsedTimer()
-      // SSE 流结束但任务可能尚未完成（如连接超时），启动轮询检查
-      if (task.value && !isTerminalStatus(task.value.status)) {
-        startPolling()
-      }
-      break
-    case 'timeout':
-      progressMessage.value = '连接超时，正在回退到轮询模式...'
-      closeSSE()
-      startPolling()
-      break
-    case 'error':
-      ElMessage.error(sseData.message || '研究执行出错')
-      closeSSE()
-      stopElapsedTimer()
-      break
-    // 实时 approval / approval_timeout / approval_processed 事件由 WebSocket 处理
-    // （syncStore.handleRealtimeEvent，于 subscribeRealtimeForTask 中订阅 task 频道），
-    // SSE 仅处理 approval_history（初始历史审批加载，SSE 专属）。
-    case 'approval_history':
-      // 优先使用 SSE 事件自带的 taskId，避免 task.value 竞态
-      if (sseData.data) {
-        const effectiveTaskId = sseData.taskId || task.value?.taskId
-        if (effectiveTaskId) {
-          approvalStore.restoreFromSSEHistory(sseData.data, effectiveTaskId)
-        }
-      }
-      break
-  }
-}
-
-const closeSSE = () => {
-  sseStream.abort()
-}
-
-const { subscribeRealtimeForTask, clearRealtimeSubscriptions } = useTaskRealtimeSync('DeepResearch', 'taskId')
 
 // 任务列表实时同步（user 频道 task_created/task_status_changed/task_deleted，公共能力）：
 // 新任务出现、状态更新、删除均自动刷新；当前详情被其他浏览器删除时关闭详情视图
@@ -634,106 +333,16 @@ const taskListSync = useTaskListRealtimeSync('DeepResearch', () => taskListRef.v
   },
 })
 
-// viewTask 终态任务兜底刷新：拉取最新任务数据（fresh 可能补充 chat_session_id 等字段）
-const {
-  run: runRefreshTaskStatus,
-} = useApiTask(
-  (taskId) => deepResearchAPI.getStatus(taskId),
-  {
-    loading: false,
-    showErrorToast: false,
-    onSuccess: (resp) => {
-      const fresh = resp.data?.data || resp.data
-      if (fresh) {
-        researchStore.setTaskStatus(currentTaskId.value, fresh)
-        // fresh 可能补充 chat_session_id 字段，重新订阅（幂等：若已订阅同 task+session 则跳过）
-        subscribeRealtimeForTask(task.value)
-        if (fresh.status === ResearchTaskStatus.RUNNING || fresh.status === ResearchTaskStatus.PENDING) {
-          startElapsedTimer()
-          connectSSE(fresh.taskId)
-        } else if (fresh.status === ResearchTaskStatus.COMPLETED) {
-          autoLoadDocAnalysis()
-        }
-      }
-    },
-    onError: (e) => {
-      logger.warn('获取任务最新状态失败:', e)
-    },
-  }
-)
-
-const viewTask = async (selectedTask) => {
-  closeSSE()
-  stopPolling()
-  stopElapsedTimer()
-
+const viewTask = (selectedTask) => {
+  if (!selectedTask?.taskId) return
   currentTaskId.value = selectedTask.taskId
-  researchStore.setTaskStatus(currentTaskId.value, selectedTask, { force: true })
+  researchStore.setTaskStatus(currentTaskId.value, selectedTask)
   showTaskDetail.value = true
-  checkDocAnalysisFile()
-  // 接入统一 WebSocket 实时同步：入口先订阅一次（基于 selectedTask 当前已知字段）
-  subscribeRealtimeForTask(selectedTask)
-
-  if (selectedTask.status === ResearchTaskStatus.RUNNING || selectedTask.status === ResearchTaskStatus.PENDING || selectedTask.status === ResearchTaskStatus.AWAITING_APPROVAL) {
-    startElapsedTimer()
-    connectSSE(selectedTask.taskId)
-  } else if (selectedTask.taskId) {
-    await runRefreshTaskStatus(selectedTask.taskId)
-  }
 }
 
 const deleteTask = () => {
-  // 停止轮询，避免对已删除任务持续请求
-  stopPolling()
-  // 断开 SSE 连接
-  closeSSE()
-  // 取消 WebSocket 实时订阅，避免对已删除任务继续接收事件
-  clearRealtimeSubscriptions()
-  // 清理该任务关联的审批条目
-  if (task.value?.taskId) {
-    approvalStore.clearByTaskId(task.value.taskId)
-  }
   currentTaskId.value = null
   showTaskDetail.value = false
-  checkDocAnalysisFile()
-}
-
-// 取消研究任务（C1/P2-1）：确认后发布取消请求，后端执行服务异步终态化。
-// 状态不在此处乐观写入——由既有 status_change 实时通道同步为已取消
-// （所有浏览器一致）；详情页保持打开，已产出的部分成果照常展示。
-const {
-  run: runCancelTask,
-  loading: cancelTaskLoading,
-} = useApiTask(
-  async (taskId) => {
-    await deepResearchAPI.cancelTask(taskId)
-    return taskId
-  },
-  {
-    showErrorToast: false,
-    onSuccess: () => {
-      ElMessage.success('取消请求已发送，任务即将终止')
-    },
-    onError: (error) => {
-      logger.error('取消研究任务失败:', error)
-      const detail = error.response?.data?.data || error.response?.data?.message
-      ElMessage.error(detail || '取消研究任务失败，请稍后重试')
-    },
-  }
-)
-
-const handleCancelTask = async (taskData) => {
-  const taskId = taskData?.taskId
-  if (!taskId) return
-  try {
-    await confirmAction(`确定要取消研究任务"${taskId}"吗？已产出的部分成果将保留，任务不可恢复继续执行。`, {
-      confirmButtonText: '取消任务',
-      type: 'warning',
-    })
-  } catch {
-    return // 用户点"返回"关闭确认框
-  }
-  await runCancelTask(taskId)
 }
 
 // 打开续研对话框（表单初始化由 ContinueResearchDialog 在 visible 切换时自行完成）
@@ -783,11 +392,6 @@ const {
       showTaskDetail.value = true
       continueDialogVisible.value = false
       ElMessage.success('续研任务已启动')
-      stopPolling()
-      startElapsedTimer()
-      // 续研任务同样作为新任务启动，立即订阅 WebSocket 实时事件
-      subscribeRealtimeForTask(task.value)
-      connectSSE(task.value.taskId)
     },
     onError: (error) => {
       logger.error('启动续研任务失败:', error)
@@ -802,7 +406,7 @@ const submitContinueResearch = (formData) => {
   return runSubmitContinueResearch(formData)
 }
 
-// 开始研究 / 开始续研按钮共用 loading（原共用 ref，改为两个任务 loading 的合并投影）
+// 开始研究 / 开始续研按钮共用 loading（两个任务 loading 的合并投影）
 const isLoading = computed(() => startResearchLoading.value || continueResearchLoading.value)
 
 const handleContinueTask = (taskData) => {
@@ -825,10 +429,10 @@ const openInChat = () => {
     research_query: researchQuery,
   }
   logger.log('[DeepResearch] 跳转聊天:', {
-    taskId: taskId,
+    taskId,
     sessionId: sessionId || '(未关联)',
     hasSessionId: !!sessionId,
-    researchQuery: researchQuery,
+    researchQuery,
   })
   router.push({ path: '/chat', query })
 }
@@ -878,98 +482,38 @@ const {
   }
 )
 
-// onActivated 刷新已查看任务的最新状态（终态任务）
-const {
-  run: runRefreshTaskOnActivate,
-} = useApiTask(
-  (taskId) => deepResearchAPI.getStatus(taskId),
-  {
-    loading: false,
-    showErrorToast: false,
-    onSuccess: (resp) => {
-      const fresh = resp.data?.data || resp.data
-      if (fresh) {
-        researchStore.setTaskStatus(currentTaskId.value, fresh)
-        // fresh 可能补充 chat_session_id，重新订阅（幂等）
-        subscribeRealtimeForTask(task.value)
-        // 如果状态变为已完成，自动加载文档分析（文件列表由 FileBrowser 自管理自动刷新）
-        if (fresh.status === ResearchTaskStatus.COMPLETED) {
-          autoLoadDocAnalysis()
-        }
-      }
-    },
-    onError: (e) => {
-      logger.warn('[DeepResearchView] onActivated 刷新任务状态失败:', e)
-    },
-  }
-)
-
 // keep-alive 首挂 mounted→activated 依次触发，初始化统一收敛 onActivated 单一入口
-// （此前 onMounted/onActivated 双钩子同帧双触发 taskListSync.start 与 URL 任务加载，
-// 任务列表与 getStatus 接口双发）；仅首挂需要的逻辑由首挂标志区分。
 let isFirstActivate = true
 onActivated(() => {
-  // 订阅 user 频道任务事件（task_created/task_status_changed/task_deleted，公共能力），
-  // 附带一次兜底刷新：任务列表首次加载可能在任务创建之前完成
   taskListSync.start()
   if (isFirstActivate) {
     isFirstActivate = false
     // 根因 C：确保独立设置 store 已从全局 modelStore 同步初始模型配置
-    // （ModelSelector 挂载后 loadProviders 完成即同步；此处兜底一次）
     researchSettings.syncFromModelStore()
     refreshKnowledgeBases()
     // 沙箱全局可用性（后端 sandbox_enabled 只读字段；失败/未启用均回落 false 置灰）
     loadSandboxStatus()
   }
   const taskId = getQueryParam(route, 'task_id')
-  // 如果 URL 带有 task_id 且当前没有查看任务，自动加载（支持从聊天模块跳转）
-  if (taskId && (!task.value || task.value.taskId !== taskId)) {
+  // URL 带 task_id 且与当前查看任务不同时加载（支持从聊天模块跳转/多次跳转）
+  if (taskId && currentTaskId.value !== taskId) {
     runLoadTaskOnActivate(taskId)
-    return
-  }
-
-  // 如果正在查看任务，根据状态决定是否重连/刷新
-  if (task.value && task.value.taskId) {
-    // 重新订阅 WebSocket（onDeactivated 时已清理，此处恢复）
-    subscribeRealtimeForTask(task.value)
-    if (task.value.status === ResearchTaskStatus.RUNNING || task.value.status === ResearchTaskStatus.PENDING) {
-      // 任务还在运行，重连 SSE 或启动轮询
-      startElapsedTimer()
-      connectSSE(task.value.taskId)
-    } else {
-      // 任务已完成，刷新最新数据
-      runRefreshTaskOnActivate(task.value.taskId)
-    }
   }
 })
 
-// keep-alive 停用时：清理 SSE、轮询、WebSocket 订阅与列表事件监听，避免后台资源浪费
+// keep-alive 停用时停止列表事件监听，避免后台资源浪费
 onDeactivated(() => {
-  stopPolling()
-  closeSSE()
-  stopElapsedTimer()
-  clearRealtimeSubscriptions()
   taskListSync.stop()
 })
 
-// 路由参数变化自动加载任务（支持从聊天页面多次跳转到不同任务），
-// 复用 runLoadTaskOnActivate（taskFn 与回调完全等价，原独立定义已合并）
+// 路由参数变化自动加载任务（支持从聊天页面多次跳转到不同任务）
 watch(() => getQueryParam(route, 'task_id'), (newTaskId) => {
   if (!newTaskId) return
-  if (task.value && task.value.taskId === newTaskId) return
+  if (currentTaskId.value === newTaskId) return
   runLoadTaskOnActivate(newTaskId)
 })
 
-// 审批清除后恢复轮询（所有待审批项处理完后，后台可能已完成但前端未刷新）
-// —— watch 已随轮询逻辑迁入 useDeepResearchPolling（getPendingApprovalsSize 注入）
-
 onUnmounted(() => {
-  // 轮询/elapsed 定时器由 useDeepResearchPolling 内部 onUnmounted 自动清理，
-  // 此处显式调用幂等兜底（语义与原视图一致）
-  stopPolling()
-  stopElapsedTimer()
-  closeSSE()
-  clearRealtimeSubscriptions()
   taskListSync.stop()
 })
 </script>

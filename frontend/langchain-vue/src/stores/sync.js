@@ -490,41 +490,6 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   /**
-   * 深度研究 SSE 审批事件转发（视图层入口收敛，SubTask 11.3）
-   *
-   * 背景：ChatView 深度研究 SSE 流中的审批事件（approval / approval_timeout /
-   * approval_processed / approval_history）原由视图层直接调用 approvalStore，
-   * 现统一经 sync 层转发，保持事件处理的语义与数据完全一致。
-   *
-   * 说明：SSE 事件类型与 WebSocket 审批事件（approval_pending 等 6 种，经
-   * handleApprovalEvent 的状态映射 + streamState 转换）不同——深度研究 SSE
-   * 直接下发审批业务数据，因此此处直接委托 approvalStore 处理，不做转换。
-   *
-   * 视图层以 fire-and-forget 方式调用（返回 Promise 不 await）；内部经 _getStores()
-   * 惰性解析 approvalStore（SubTask 8.2），失败仅记录日志，不影响调用方。
-   *
-   * @param {'handleApprovalEvent'|'restoreFromSSEHistory'} action - 转发动作
-   * @param {Object} data - 审批数据
-   * @param {Object} [options] - 转发选项（透传 approvalStore 方法参数）
-   * @param {string} [options.source] - 事件来源 'chat' | 'deep_research'
-   * @param {string} [options.taskId] - 深度研究任务 ID
-   * @param {string} [options.sessionId] - 聊天会话 ID
-   * @returns {Promise<void>}
-   */
-  const handleApprovalAction = async (action, data, options = {}) => {
-    try {
-      const { approvalStore } = await _getStores()
-      if (action === 'restoreFromSSEHistory') {
-        approvalStore.restoreFromSSEHistory(data, options.taskId, options.sessionId)
-        return
-      }
-      approvalStore.handleApprovalEvent(data, options)
-    } catch (err) {
-      logger.error('[Sync] handleApprovalAction 转发失败:', err)
-    }
-  }
-
-  /**
    * 初始化同步监听
    */
   const initialize = async () => {
@@ -563,7 +528,6 @@ export const useSyncStore = defineStore('sync', () => {
     startStreaming,
     stopStreaming,
     handleRealtimeEvent,
-    handleApprovalAction,
     initialize,
     resetSessionSeq,
   }

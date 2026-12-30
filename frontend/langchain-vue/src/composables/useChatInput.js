@@ -2,33 +2,29 @@ import { ref, computed, watch, reactive } from 'vue'
 import { useChatStore } from '../stores/chat'
 import { useSessionStore } from '../stores/session'
 import { useModelStore } from '../stores/model'
+import { useToolsStore } from '../stores/tools'
 import { chatAPI } from '@/api/chat'
 import { ElMessage } from 'element-plus'
 import { logger } from '../utils/logger'
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024
+const TOOLS_STORAGE_KEY = 'chat_tools_selection'
 
-function _toolsStorageKey(sessionId) {
-  return `chat_tools_${sessionId || 'default'}`
-}
-
-function _loadToolsFromSession(sessionId) {
+function _loadToolsSelection() {
   try {
-    const raw = sessionStorage.getItem(_toolsStorageKey(sessionId))
+    const raw = localStorage.getItem(TOOLS_STORAGE_KEY)
     if (raw) return JSON.parse(raw)
   } catch (err) {
-    // sessionStorage 不可用或 JSON 损坏时回退到空配置（默认未选任何工具）
-    logger.debug('[ChatInput] 读取会话工具配置失败:', err)
+    logger.debug('[ChatInput] 读取工具配置失败:', err)
   }
   return null
 }
 
-function _saveToolsToSession(sessionId, data) {
+function _saveToolsSelection(data) {
   try {
-    sessionStorage.setItem(_toolsStorageKey(sessionId), JSON.stringify(data))
+    localStorage.setItem(TOOLS_STORAGE_KEY, JSON.stringify(data))
   } catch (err) {
-    // sessionStorage 写入失败（如隐私模式/配额满）时仅记录，不影响本次发送
-    logger.debug('[ChatInput] 保存会话工具配置失败:', err)
+    logger.debug('[ChatInput] 保存工具配置失败:', err)
   }
 }
 
@@ -36,6 +32,7 @@ export function useChatInput() {
   const chatStore = useChatStore()
   const sessionStore = useSessionStore()
   const modelStore = useModelStore()
+  const toolsStore = useToolsStore()
 
   const inputMessage = ref('')
   const useWebSearch = ref(false)
@@ -48,25 +45,39 @@ export function useChatInput() {
     },
   })
 
-  const saved = _loadToolsFromSession(sessionStore.currentSessionId)
+  const saved = _loadToolsSelection()
+  const hasExplicitSelection = ref(saved !== null)
   const selectedMcpServers = ref(saved?.selectedMcpServers ?? [])
   const selectedTools = ref(saved?.selectedTools ?? [])
   const pendingAttachments = ref([])
   const uploadAbortControllers = ref(new Map())
   const isUploading = ref(false)
 
+  // 首次使用（无本地工具配置）默认勾选全部可选工具：代理模式必须有工具可用，
+  // 不能以 0 工具发起请求；用户手动清空后保存为 []，后续不再自动覆盖。
+  toolsStore.loadLangchainTools()
+  watch(
+    () => toolsStore.langchainTools,
+    (tools) => {
+      if (hasExplicitSelection.value || !Array.isArray(tools) || tools.length === 0) return
+      const defaults = tools
+        .filter(t => (t.visibility || 'selectable') === 'selectable')
+        .map(t => t.name)
+      if (defaults.length > 0) {
+        selectedTools.value = defaults
+        hasExplicitSelection.value = true
+      }
+    },
+    { immediate: true },
+  )
+
   watch([selectedMcpServers, selectedTools], () => {
-    _saveToolsToSession(sessionStore.currentSessionId, {
+    if (!hasExplicitSelection.value) return
+    _saveToolsSelection({
       selectedMcpServers: selectedMcpServers.value,
       selectedTools: selectedTools.value,
     })
   }, { deep: true })
-
-  watch(() => sessionStore.currentSessionId, (newId) => {
-    const data = _loadToolsFromSession(newId)
-    selectedMcpServers.value = data?.selectedMcpServers ?? []
-    selectedTools.value = data?.selectedTools ?? []
-  })
 
   const sendMessage = async () => {
     if (pendingAttachments.value.some(att => att.status === 'uploading')) {

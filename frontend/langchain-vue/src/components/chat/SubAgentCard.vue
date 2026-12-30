@@ -103,8 +103,7 @@ const ownApprovalDisabled = computed(() => !isPendingUserInput(props.subagent.st
          与主消息视觉区分：整体为一个子代理卡片组件 -->
     <SubAgentDetailPanel
       v-if="expanded"
-      :content="subagent.content"
-      :reasoning-content="subagent.reasoningContent"
+      :blocks="subagent.blocks"
       :tool-calls="subagent.toolCalls"
       :approval-disabled="ownApprovalDisabled"
       :subagents="subagents"

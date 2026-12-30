@@ -25,6 +25,35 @@ const _refreshQueue = new Set()
 let _refreshTimer = null
 const _REFRESH_DEBOUNCE_MS = 800
 
+// 元数据写入序：直接事件更新与异步拉取响应共享单调序，
+// 防止先发起、后返回的旧快照覆盖较新的事件状态（如 completed 被旧 running 回写）。
+let _metaWriteSeq = 0
+const _threadAppliedSeq = new Map()
+
+/**
+ * 直接应用子代理状态事件（subagent_status_change 实时通道）。
+ *
+ * 事件已携带权威 status，直接写入缓存让所有标签页在同一时刻更新，
+ * 不依赖各自去抖计时器 + HTTP 拉取的到达时序；后续去抖刷新仅补齐
+ * resultPreview/task 等字段。
+ *
+ * @param {Object} update
+ * @param {string} update.threadId - 子代理 thread_id
+ * @param {string} update.status - 后端权威状态（running/completed/failed/interrupted_pending_user_input）
+ * @param {string} [update.agentName]
+ * @param {string} [update.messageId] - 归属 assistant 消息 ID
+ */
+export function applySubagentStatusUpdate({ threadId, status, agentName = '', messageId = '' }) {
+  if (!threadId || !status) return
+  const seq = ++_metaWriteSeq
+  const existing = subagentsMetaMap.value[threadId] || {}
+  const next = { ...existing, threadId, status }
+  if (agentName) next.agentName = agentName
+  if (messageId && !next.assistantMessageId) next.assistantMessageId = messageId
+  _threadAppliedSeq.set(threadId, seq)
+  subagentsMetaMap.value = { ...subagentsMetaMap.value, [threadId]: next }
+}
+
 /**
  * 单请求拉取父线程下的子代理全树元数据并合并进缓存。
  *
@@ -41,17 +70,22 @@ const _REFRESH_DEBOUNCE_MS = 800
  */
 async function _fetchSubagents(parentThreadId) {
   if (!parentThreadId) return []
+  const seq = ++_metaWriteSeq
   try {
     const res = await getSubagents(parentThreadId, true)
     const data = res?.data?.data || res?.data || {}
     const list = Array.isArray(data.subagents) ? data.subagents : []
     const map = { ...subagentsMetaMap.value }
+    let changed = false
     for (const sa of list) {
-      if (sa && sa.threadId) {
-        map[sa.threadId] = sa
-      }
+      if (!sa || !sa.threadId) continue
+      const applied = _threadAppliedSeq.get(sa.threadId) || 0
+      if (seq <= applied) continue
+      _threadAppliedSeq.set(sa.threadId, seq)
+      map[sa.threadId] = sa
+      changed = true
     }
-    subagentsMetaMap.value = map
+    if (changed) subagentsMetaMap.value = map
     return list
   } catch (err) {
     logger.warn(`[Subagents] 拉取子代理列表失败: parent=${parentThreadId}, err=${err?.message || err}`)

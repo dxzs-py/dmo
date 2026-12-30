@@ -136,6 +136,8 @@ const isTextFile = computed(() => {
 const TERMINAL_TASK_STATUSES = ['completed', 'failed', 'feedback_completed', 'end']
 
 const fetchFiles = async () => {
+  // 任务标识尚未就绪（初始 hydration 前的增量事件）不发请求，避免 /research/undefined/files/
+  if (!props.taskId) return
   loading.value = true
   try {
     const response = await props.api.getFiles(props.taskId)
@@ -151,6 +153,7 @@ const fetchFiles = async () => {
 /** taskId 切换或任务进入终态时加载一次文件列表 */
 const loadTaskFiles = () => {
   files.value = []
+  if (!props.taskId) return
   if (TERMINAL_TASK_STATUSES.includes(props.taskStatus)) fetchFiles()
 }
 
@@ -160,6 +163,7 @@ watch(() => props.taskStatus, loadTaskFiles, { immediate: true })
 
 /** 手动刷新一次 */
 const refreshFiles = async () => {
+  if (!props.taskId) return
   await fetchFiles()
   emit('refresh')
 }

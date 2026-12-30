@@ -411,6 +411,15 @@ export const createToolCallStateSlice = (sessionList, runtimeDeps) => {
     _syncMessageToolCalls(sessionId)
   }
 
+  /** 按 messageBackendId 定位消息对象（未找到返回 undefined，回退末条 assistant）。 */
+  const _findMessageByBackendId = (sessionId, messageBackendId) => {
+    if (!messageBackendId) return undefined
+    const session = sessions.value.find(s => s.id === sessionId)
+    if (!session?.messages) return undefined
+    const targetId = String(messageBackendId)
+    return session.messages.find(m => String(m.backendId ?? m.id) === targetId)
+  }
+
   /**
    * 创建/更新 toolCall（对应 SSE tool 事件）
    *
@@ -429,7 +438,8 @@ export const createToolCallStateSlice = (sessionList, runtimeDeps) => {
     if (!toolCallId) return
 
     triggerRef(toolCallsMap)
-    _syncMessageToolCalls(sessionId)
+    const msgBackendId = data.messageBackendId || toolCallMap.get(toolCallId)?.messageBackendId
+    _syncMessageToolCalls(sessionId, _findMessageByBackendId(sessionId, msgBackendId))
     // toolCall 创建后，检查是否有待绑定的审批（时序保护：审批事件先到达）
     flushPendingApprovals(sessionId, toolCallId)
     runtimeDeps._debouncedToolSync(sessionId)
@@ -460,7 +470,8 @@ export const createToolCallStateSlice = (sessionList, runtimeDeps) => {
       flushPendingApprovals(sessionId, toolCallId)
     }
     triggerRef(toolCallsMap)
-    _syncMessageToolCalls(sessionId)
+    const msgBackendId = data.messageBackendId || toolCallMap.get(toolCallId)?.messageBackendId
+    _syncMessageToolCalls(sessionId, _findMessageByBackendId(sessionId, msgBackendId))
     runtimeDeps._debouncedToolSync(sessionId)
   }
 

@@ -16,11 +16,10 @@ import { createCleanupActions } from './cleanup'
  * - state.js          : 状态权威（pendingApprovals Map / pendingBindQueue / 内部非响应式状态）
  *                       + getResearchStore 惰性解析（动态 import + Promise 缓存破环）
  * - constants.js      : 常量单源（APPROVAL_EXPIRY_MS / APPROVAL_TIMEOUT_HINT 文案等）
- * - sessionRouting.js : 双域路由样板单一实现（resolveEffectiveSessionId，F⑤ 收敛）
- * - eventHandlers.js  : WS/SSE 审批事件消费入口（handleApprovalEvent 五分支分发；
+ * - eventHandlers.js  : 审批事件消费入口（handleApprovalEvent 五分支分发；
  *                       入站数据已由事件入口统一 toCamelCase，此处不再二次转换——F⑥）
  * - restActions.js    : REST 封装（executeApproval + /approvals/{id}/resume/ + 串行队列）
- * - restore.js        : 快照/历史恢复（restoreFromSession / restoreFromSSEHistory）
+ * - restore.js        : chat 会话审批快照恢复（restoreFromSession）
  * - cleanup.js        : 超时清理与待绑定队列（cleanupExpired / clearByTaskId / clearAll /
  *                       flushPendingBindQueue / startCleanup）
  *
@@ -67,7 +66,6 @@ export const useApprovalStore = defineStore('approval', () => {
     handleApprovalEvent: eventHandlers.handleApprovalEvent,
     executeApproval: restActions.executeApproval,
     restoreFromSession: restore.restoreFromSession,
-    restoreFromSSEHistory: restore.restoreFromSSEHistory,
     clearByTaskId: cleanup.clearByTaskId,
     clearAll: cleanup.clearAll,
     flushPendingBindQueue: cleanup.flushPendingBindQueue,
