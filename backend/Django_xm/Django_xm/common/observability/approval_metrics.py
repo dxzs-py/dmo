@@ -12,7 +12,6 @@
               total_timeout / total_auto_approved / sandbox_success / sandbox_failure
     - 分布类：risk_distribution（safe/controlled/high 各级创建数）
     - 延迟类：avg_approval_time（从 pending 到终态的平均耗时，秒）
-    - 熔断类：high_risk_window_count（滑动窗口内 HIGH 级操作数，供 F3 熔断判定）
 
 Redis Key 规划（统一前缀 approval:metrics:）：
     approval:metrics:pending                 # 当前 pending 数（INCR/DECR）
@@ -28,7 +27,6 @@ Redis Key 规划（统一前缀 approval:metrics:）：
     approval:metrics:sandbox:failure          # 沙箱执行失败数
     approval:metrics:latency:sum             # 审批耗时总和（秒，用于求均值）
     approval:metrics:latency:count           # 已完成审批数（用于求均值）
-    approval:metrics:high_risk:{source_id}   # 单会话 HIGH 级计数（滑动窗口）
 """
 
 import logging
@@ -58,11 +56,6 @@ _SANDBOX_SUCCESS = f"{_METRICS_PREFIX}sandbox:success"
 _SANDBOX_FAILURE = f"{_METRICS_PREFIX}sandbox:failure"
 _LATENCY_SUM = f"{_METRICS_PREFIX}latency:sum"
 _LATENCY_COUNT = f"{_METRICS_PREFIX}latency:count"
-
-# 单会话 HIGH 级滑动窗口（供 F3 熔断判定）
-_HIGH_RISK_WINDOW_PREFIX = f"{_METRICS_PREFIX}high_risk:"
-HIGH_RISK_WINDOW_SECONDS = 300  # 5 分钟滑动窗口
-HIGH_RISK_WINDOW_THRESHOLD = 10  # 单会话 5 分钟内 HIGH 级操作数阈值
 
 # pending 计数器 TTL（防止泄漏，1 小时足够覆盖最长审批生命周期）
 _PENDING_TTL = 3600
@@ -138,8 +131,6 @@ class ApprovalMetrics:
         risk_key = _RISK_KEY.get(rl)
         if risk_key:
             _safe_incr(risk_key)
-        # HIGH 级单会话滑动窗口（由调用方传入 source_id 时额外记录）
-        # 此处不传 source_id，仅记录全局分布；会话级窗口由 record_high_risk_for_session 记录
 
     def on_approved(self, created_at: float | None = None) -> None:
         """审批通过时累加指标。"""
@@ -176,55 +167,6 @@ class ApprovalMetrics:
         else:
             _safe_incr(_SANDBOX_FAILURE)
 
-    def record_high_risk_for_session(self, source_id: str) -> int:
-        """记录单会话 HIGH 级操作数（滑动窗口，供 F3 熔断判定）。
-
-        使用 Redis sorted set + 时间戳作为 score，查询时清理过期成员。
-
-        Args:
-            source_id: 会话/任务 ID
-
-        Returns:
-            当前窗口内 HIGH 级操作数
-        """
-        if not source_id:
-            return 0
-        try:
-            client = get_redis_client()
-            if client is None:
-                return 0
-            key = f"{_HIGH_RISK_WINDOW_PREFIX}{source_id}"
-            now = time.time()
-            # 写入当前时间戳作为 score
-            member = f"{now}"
-            client.zadd(key, {member: now})
-            # 清理窗口外的过期成员
-            client.zremrangebyscore(key, 0, now - HIGH_RISK_WINDOW_SECONDS)
-            # 设置 key TTL（窗口时长 + 缓冲）
-            client.expire(key, HIGH_RISK_WINDOW_SECONDS + 60)
-            # 返回窗口内成员数
-            return client.zcard(key)
-        except Exception as e:
-            logger.debug(f"[ApprovalMetrics] 记录会话 HIGH 级窗口失败 source_id={source_id}: {e}")
-            return 0
-
-    def get_high_risk_window_count(self, source_id: str) -> int:
-        """查询单会话滑动窗口内 HIGH 级操作数（不写入，仅查询）。"""
-        if not source_id:
-            return 0
-        try:
-            client = get_redis_client()
-            if client is None:
-                return 0
-            key = f"{_HIGH_RISK_WINDOW_PREFIX}{source_id}"
-            now = time.time()
-            # 清理过期成员后计数
-            client.zremrangebyscore(key, 0, now - HIGH_RISK_WINDOW_SECONDS)
-            return client.zcard(key)
-        except Exception as e:
-            logger.debug(f"[ApprovalMetrics] 查询会话 HIGH 级窗口失败 source_id={source_id}: {e}")
-            return 0
-
     def _record_latency(self, created_at: float) -> None:
         """记录审批延迟（从创建到终态的耗时）。"""
         try:
@@ -238,32 +180,6 @@ class ApprovalMetrics:
             client.expire(_LATENCY_COUNT, _COUNTER_TTL)
         except Exception as e:
             logger.debug(f"[ApprovalMetrics] 记录延迟失败: {e}")
-
-    def _aggregate_high_risk_windows(self) -> dict[str, int]:
-        """聚合所有单会话 HIGH 级滑动窗口（供监控端点观察熔断压力）。
-
-        通过 SCAN 枚举 high_risk:* 键，逐键裁剪过期成员后计数。
-        注意：时间复杂度与活跃会话数成正比，仅用于低频监控端点，非热路径。
-        """
-        result = {"active_sessions": 0, "sessions_over_threshold": 0, "total_high_risk_ops": 0}
-        try:
-            client = get_redis_client()
-            if client is None:
-                return result
-            now = time.time()
-            for key in client.scan_iter(match=f"{_HIGH_RISK_WINDOW_PREFIX}*"):
-                try:
-                    client.zremrangebyscore(key, 0, now - HIGH_RISK_WINDOW_SECONDS)
-                    count = client.zcard(key)
-                except Exception:  # noqa: S112 -- 单 key 失败静默跳过继续聚合（指标尽力而为语义）
-                    continue
-                result["active_sessions"] += 1
-                result["total_high_risk_ops"] += count
-                if count > HIGH_RISK_WINDOW_THRESHOLD:
-                    result["sessions_over_threshold"] += 1
-        except Exception as e:
-            logger.debug(f"[ApprovalMetrics] 聚合 HIGH 级窗口失败: {e}")
-        return result
 
     # ================================================================
     # 读取接口：监控端点聚合查询
@@ -322,14 +238,9 @@ class ApprovalMetrics:
                 "failure": sandbox_failure,
                 "success_rate": sandbox_success_rate,
             },
-            "high_risk_windows": self._aggregate_high_risk_windows(),
             "latency": {
                 "avg_approval_time_seconds": avg_approval_time,
                 "sample_count": latency_count,
-            },
-            "thresholds": {
-                "high_risk_window_seconds": HIGH_RISK_WINDOW_SECONDS,
-                "high_risk_window_threshold": HIGH_RISK_WINDOW_THRESHOLD,
             },
         }
 

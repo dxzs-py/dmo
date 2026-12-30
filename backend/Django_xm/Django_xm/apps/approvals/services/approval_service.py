@@ -752,9 +752,6 @@ def _record_metrics_for_state(approval: Approval, state: str) -> None:
     if state == Approval.State.PENDING:
         risk_level = _extract_risk_level(approval)
         approval_metrics.on_created(risk_level)
-        # HIGH 级审批创建时记录单会话滑动窗口（供 F3 熔断判定）
-        if risk_level == RiskLevel.HIGH and approval.source_id:
-            approval_metrics.record_high_risk_for_session(approval.source_id)
     elif state == Approval.State.APPROVED:
         approval_metrics.on_approved(_approval_created_timestamp(approval))
     elif state == Approval.State.REJECTED:
@@ -818,15 +815,14 @@ def persist_and_broadcast(
             # 同批次还有其他 pending：工具保持"等待"状态
             _publish_tool_call_waiting_event(approval)
 
-    # 统一底层修复（Z1 次根因）：对所有状态同步 DB ChatMessage.tool_calls[].approval.state
-    # 确保非终态（waiting/processing/pending）也回写 DB，前端 snapshot 兜底能拿到正确中间态。
-    # 函数内部有 old_state == state 幂等检查，重复调用无副作用。
-    # 用 try/except 保护，DB 同步失败不影响主流程（与 complete_approval 中已有逻辑一致）。
+    # 全状态落库分流：深度研究审批仅写 ResearchTask 权威快照，其他来源写 ChatMessage。
+    # 确保非终态（waiting/processing/pending）也回写 DB，刷新/快照兜底能拿到正确中间态。
+    # 函数内部有幂等检查，重复调用无副作用；失败不影响主流程。
     try:
-        sync_approval_state_to_chat_message(approval, state)
+        sync_approval_state_to_target(approval, state)
     except Exception as sync_err:
         logger.warning(
-            f"[ApprovalService] persist_and_broadcast 同步中间态到 ChatMessage 失败(非致命): "
+            f"[ApprovalService] persist_and_broadcast 同步审批状态到快照失败(非致命): "
             f"interrupt_id={approval.interrupt_id}, state={state}, err={sync_err}"
         )
 
@@ -936,6 +932,11 @@ def sync_approval_state_to_chat_message(approval: Approval, state: str) -> bool:
     Returns:
         bool: 是否成功更新了 Message
     """
+    if approval.source == Approval.Source.DEEP_RESEARCH:
+        # 深度研究审批归属研究任务域：全状态只落 ResearchTask.tool_calls，
+        # 不写入 ChatMessage（聊天消息仅保留 research_task_id 引用）。
+        return False
+
     if not approval.chat_session_id:
         return False
 
@@ -1092,11 +1093,11 @@ def sync_approval_state_to_chat_message(approval: Approval, state: str) -> bool:
 
 
 def sync_approval_state_to_research_task(approval: Approval, state: str) -> bool:
-    """同步审批终态到独立深度研究任务快照（ResearchTask.tool_calls）。
+    """同步审批全状态到深度研究任务快照（ResearchTask.tool_calls）。
 
-    独立研究无关联 ChatMessage，任务详情/刷新后的 tool_calls 以
-    ResearchTask.tool_calls 为快照源；取消收尾必须落库 cancelled 状态，
-    避免刷新后仍显示等待审批。
+    深度研究单一真相源：审批中间态与终态（pending/processing/waiting/approved/
+    rejected/timeout/cancelled）均写入 ResearchTask 中同一工具条目；条目缺失时
+    按 Approval 元数据重建（含图层字段 / seq / position），保证审批结果刷新后可见。
     """
     if approval.source != Approval.Source.DEEP_RESEARCH or not approval.source_id:
         return False
@@ -1109,31 +1110,63 @@ def sync_approval_state_to_research_task(approval: Approval, state: str) -> bool
         return False
 
     task = ResearchTask.objects.filter(task_id=approval.source_id, is_deleted=False).first()
-    if task is None or not isinstance(task.tool_calls, list):
+    if task is None:
         return False
-    tool_calls = task.tool_calls
+
+    tool_calls = list(task.tool_calls) if isinstance(task.tool_calls, list) else []
+    approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
     target_tc = _match_tool_call_in_list(tool_calls, approval)
+    rebuilt = False
     if target_tc is None:
-        return False
+        tool_call_id = approval_extra.get("tool_call_id") or approval.interrupt_id
+        target_tc = {
+            "id": tool_call_id,
+            "tool_call_id": tool_call_id,
+            "name": approval.tool_name,
+            "args": approval.parameters or {},
+            "parameters": approval.parameters or {},
+            "input": approval.parameters or {},
+            "approval": {},
+            "status": "pending",
+        }
+        for _layer_field in (
+            "subagent_thread_id",
+            "agent_name",
+            "depth",
+            "parent_tool_call_id",
+            "agent_path",
+        ):
+            _layer_value = approval_extra.get(_layer_field)
+            if _layer_value is not None:
+                target_tc[_layer_field] = _layer_value
+        service.enrich_entry_seq(target_tc, tool_call_id)
+        service.enrich_entry_position(target_tc, tool_call_id)
+        tool_calls.append(target_tc)
+        rebuilt = True
 
     sync_fields = build_approval_payload(approval, state, "sync")
     changed = _apply_sync_fields_to_approval(target_tc, sync_fields)
+
     mapped_status = STATE_TO_STATUS.get(state, "")
-    if (
-        mapped_status
-        and target_tc.get("status") != mapped_status
-        and target_tc.get("status") not in ("completed", "failed")
-    ):
+    # 拒绝路径的 PROCESSING 只是批次恢复中间态（工具未执行），不得映射 running
+    if state == Approval.State.PROCESSING and approval_extra.get("_approved") is False:
+        mapped_status = ""
+    old_status = target_tc.get("status")
+    if mapped_status and old_status != mapped_status and old_status not in ("completed", "failed"):
         target_tc["status"] = mapped_status
         changed = True
 
-    if changed:
+    if changed or rebuilt:
         task.tool_calls = tool_calls
         task.save(update_fields=["tool_calls", "updated_at"])
-    return changed
+    return changed or rebuilt
 
 
-_sync_approval_state_to_chat_message_async = sync_to_async(sync_approval_state_to_chat_message)
+def sync_approval_state_to_target(approval: Approval, state: str) -> bool:
+    """审批状态落库分流：深度研究审批 → ResearchTask；其他来源 → ChatMessage。"""
+    if approval.source == Approval.Source.DEEP_RESEARCH:
+        return sync_approval_state_to_research_task(approval, state)
+    return sync_approval_state_to_chat_message(approval, state)
 
 
 async def persist_and_broadcast_async(approval: Approval, state: str, extra: dict | None = None):
@@ -1169,13 +1202,12 @@ async def persist_and_broadcast_async(approval: Approval, state: str, extra: dic
     elif state == Approval.State.WAITING:
         await _publish_tool_call_lifecycle_event_async(approval, EventType.TOOL_CALL_WAITING)
 
-    # 统一底层修复（Z1 次根因）：对所有状态同步 DB ChatMessage.tool_calls[].approval.state
-    # 与同步版 persist_and_broadcast 对称，确保异步路径下中间态也回写 DB。
+    # 全状态落库分流（与同步版对称）：深度研究审批仅写 ResearchTask，其他来源写 ChatMessage。
     try:
-        await _sync_approval_state_to_chat_message_async(approval, state)
+        await sync_to_async(sync_approval_state_to_target)(approval, state)
     except Exception as sync_err:
         logger.warning(
-            f"[ApprovalService] persist_and_broadcast_async 同步中间态到 ChatMessage 失败(非致命): "
+            f"[ApprovalService] persist_and_broadcast_async 同步审批状态到快照失败(非致命): "
             f"interrupt_id={approval.interrupt_id}, state={state}, err={sync_err}"
         )
 
@@ -1953,14 +1985,6 @@ def cancel_approval(interrupt_id: str) -> bool:
 
         persist_and_broadcast(approval, Approval.State.CANCELLED, extra={"cancelled": True})
         publish_tool_call_cancelled_event(approval)
-        try:
-            sync_approval_state_to_research_task(approval, Approval.State.CANCELLED)
-        except Exception:
-            logger.warning(
-                f"[ApprovalService] 同步取消状态到 ResearchTask 失败(非致命): "
-                f"interrupt_id={interrupt_id}",
-                exc_info=True,
-            )
         logger.info(
             f"[ApprovalService] 审批取消终态化: interrupt_id={interrupt_id}, "
             f"source={approval.source}, source_id={approval.source_id}"

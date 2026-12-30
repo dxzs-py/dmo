@@ -640,6 +640,7 @@ class TestResearchResumeBaseline(unittest.TestCase):
                 "sa1": {"content": "a", "reasoning_content": "r"},
                 "sa2": {"content": "b"},
             },
+            blocks=[{"id": "t1", "type": "text", "content": "进度"}],
         )
         qs = mock.Mock()
         qs.filter.return_value = qs
@@ -656,6 +657,7 @@ class TestResearchResumeBaseline(unittest.TestCase):
             baseline["subagent_contents"],
             {"sa1": {"content": "a", "reasoning_content": "r"}, "sa2": {"content": "b"}},
         )
+        self.assertEqual(baseline["blocks"][0]["type"], "text")
 
     def test_load_research_resume_baseline_task_missing(self):
         """任务不存在 → 空基线（恢复注入直接跳过）。"""

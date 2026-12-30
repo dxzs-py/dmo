@@ -133,7 +133,7 @@ class AsyncApprovalToolEventTests(TestCase):
                 approval_service, "_broadcast_approval_changed_async", new=mock.AsyncMock()
             ),
             mock.patch.object(
-                approval_service, "_sync_approval_state_to_chat_message_async", new=mock.AsyncMock()
+                approval_service, "sync_approval_state_to_target", new=mock.MagicMock()
             ),
             mock.patch.object(approval_service, "_record_metrics_for_state"),
             mock.patch.object(

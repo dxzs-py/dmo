@@ -51,10 +51,8 @@ class DeepResearchEventPublisher:
         与 chat 主链路 / chat 子代理共享同一编排实现（参数兜底、PENDING 补发
         防护、position 绑定、条目聚合均由编排函数内置）。
 
-        路由策略（与 writeback.broadcast_stream_completed 一致）：
-        - chat 关联场景（owner.chat_session_id 非空）：session + task 双频道
-          由 cross_module_id 触发，transition 从 context 透传给底层 publish_tool_call
-        - 独立深度研究场景：仅 task 频道
+        路由策略：深度研究为独立任务域，工具事件只发 task:{task_id} 频道
+        （聊天深度研究消息通过共享工作区订阅同一 task 频道）。
 
         子 agent 嵌套层级字段（Phase E3）：
         evt 中的 parent_tool_call_id / depth / agent_name / risk_ceiling / description /
@@ -74,7 +72,6 @@ class DeepResearchEventPublisher:
                 - parent_tool_call_id/depth/agent_name/risk_ceiling/description/
                   subagent_thread_id: 子 agent 嵌套字段（可选）
         """
-        from Django_xm.common.approval_utils import derive_cross_module_id_from_source
         from Django_xm.common.event_schema import EventSource, EventType
         from Django_xm.common.tool_event_publisher import publish_tool_lifecycle_event
 
@@ -97,28 +94,6 @@ class DeepResearchEventPublisher:
                 f"[OfficialDeepAgent] 跳过非 EventType 事件: event_type={event_type!r}, tool_call_id={tool_call_id}"
             )
             return
-
-        # 跨模块同步目标：chat 关联场景非空 → session + task 双频道
-        cross_module_id = derive_cross_module_id_from_source("deep_research", owner.chat_session_id)
-
-        # message_id：chat 关联场景优先从当前 langgraph 运行上下文读取
-        # assistant_message_id（research_runner 在 config.configurable 中注入），
-        # 回退实例属性。前端工具卡归属依赖 messageBackendId，缺失时聊天深度研究
-        # 模式的工具卡片会消失（根因修复）。
-        _assistant_message_id = ""
-        if owner.chat_session_id:
-            try:
-                from langgraph.config import get_config as _get_config
-
-                _cfg = _get_config()
-                if isinstance(_cfg, dict):
-                    _assistant_message_id = (
-                        (_cfg.get("configurable") or {}).get("assistant_message_id") or ""
-                    )
-            except Exception:
-                _assistant_message_id = ""
-        if not _assistant_message_id:
-            _assistant_message_id = getattr(owner, "_assistant_message_id", "")
 
         # 提取子 agent 嵌套层级字段（Phase E3）：evt 无对应 key 时取默认空值（主 agent）
         sub_parent_tool_call_id = evt.get("parent_tool_call_id", "") or ""
@@ -158,11 +133,10 @@ class DeepResearchEventPublisher:
             tool_call_id=tool_call_id,
             tool_name=tool_name,
             event_type=event_type,
-            message_id=_assistant_message_id,
+            message_id="",
             parameters=parameters,
             result=evt.get("result"),
             error=evt.get("error"),
-            cross_module_id=cross_module_id,
             parent_tool_call_id=sub_parent_tool_call_id,
             depth=sub_depth,
             agent_name=sub_agent_name,
@@ -319,6 +293,7 @@ class DeepResearchEventPublisher:
             _snapshot = {
                 "content": _entry.get("content") or "",
                 "reasoning_content": _entry.get("reasoning_content") or "",
+                "blocks": list(_entry.get("blocks") or []),
                 "agent_name": agent_name or "",
                 "depth": depth,
             }
@@ -336,35 +311,20 @@ class DeepResearchEventPublisher:
                 if throttle is None:
 
                     async def _broadcast_subagent_snapshot(snapshot_data: dict) -> None:
-                        """广播单条全量快照（双频道）+ 运行期落库（节流窗口到期触发）。"""
-                        _configurable = getattr(owner, "_last_config", None)
-                        _cfg = _configurable if isinstance(_configurable, dict) else {}
-                        _session_id = (
-                            (_cfg.get("configurable") or {}).get("chat_session_id")
-                            or owner.chat_session_id
-                        )
-                        _assistant_message_id = (
-                            (_cfg.get("configurable") or {}).get("assistant_message_id") or ""
-                        )
-                        if not _assistant_message_id:
-                            _assistant_message_id = getattr(owner, "_assistant_message_id", "")
-
-                        # 深度研究执行流：session/task 双频道（与工具事件路由一致）
+                        """广播单条全量快照到 task 频道 + 运行期落库（节流窗口到期触发）。"""
+                        # 深度研究执行流：仅 task 频道（独立任务域单一真相源）
                         await publish_event(
                             EventType.STREAM_SUBAGENT_CONTENT,
                             {
                                 "source": EventSource.DEEP_RESEARCH,
                                 "source_id": owner.thread_id,
-                                "message_id": _assistant_message_id or None,
                                 "data": dict(snapshot_data),
                             },
-                            session_id=_session_id or None,
                             task_id=owner.thread_id,
                             subagent_thread_id=subagent_thread_id or None,
                             # 快照仅实时广播不入历史（E9/PF-02 同源治理）：回放
                             # 窗口席位留给 tool_call/approval/status_change；
-                            # 终态权威恢复源为 writeback/stream_completed + 落库
-                            # subagent_contents（运行期落库见下）。
+                            # 终态权威恢复源为 ResearchTask.subagent_contents。
                             persist_history=False,
                         )
                         # 运行期落库（2.1 权威源补缺，与广播同频合流）：仅写
@@ -378,6 +338,7 @@ class DeepResearchEventPublisher:
                             subagent_thread_id,
                             snapshot_data.get("content") or "",
                             snapshot_data.get("reasoning_content") or "",
+                            snapshot_data.get("blocks") or None,
                         )
 
                     throttle = TimeWindowThrottle(
@@ -430,86 +391,80 @@ class DeepResearchEventPublisher:
                     f"subagent_thread_id={subagent_thread_id}, err={e}"
                 )
 
-    def handle_reasoning_chunk(self, msg_obj: Any, config_arg: dict) -> None:
-        """消费 messages 模式 chunk：提取 thinking/reasoning 并累积广播。
-
-        原样迁移自 ``_process_chunk`` 内联段（先推理后正文的段序保持）。
-        每次 chunk 追加到 owner.accumulated_reasoning，广播 content 为累积后的
-        完整推理文本（前端 AiReasoning 覆盖语义下内容完整）；广播失败仅告警。
-        """
+    def close_active_reasoning(self, config_arg: dict | None) -> None:
+        """关闭主 agent 当前进行中的思考段并广播完成态事件（带用时）到 task 频道。"""
         owner = self._owner
-        # 捕获 LLM thinking/reasoning 内容（AIMessageChunk.additional_kwargs.reasoning_content）
-        # 累积后广播完整内容：每次 chunk 追加到 accumulated_reasoning，
-        # 广播 content 为累积后的完整推理文本（前端 AiReasoning 覆盖语义下内容完整）。
+        block = owner._timeline.close_reasoning()
+        if not block:
+            return
+        try:
+            from Django_xm.apps.research.services.writeback import broadcast_stream_reasoning
+
+            broadcast_stream_reasoning(
+                task_id=owner.thread_id,
+                message_id="",
+                content=block.get("content") or "",
+                blocks=owner._timeline.to_list(),
+                block_id=block.get("id") or "",
+                finished=True,
+                duration=block.get("duration") or 0,
+            )
+        except Exception as e:
+            logger.warning(f"[OfficialDeepAgent] 广播推理完成事件失败: task={owner.thread_id}, err={e}")
+
+    def handle_reasoning_chunk(self, msg_obj: Any, config_arg: dict) -> None:
+        """消费 messages 模式 chunk：提取 thinking/reasoning 写入时间线并广播到 task 频道。"""
+        owner = self._owner
         thinking_text = extract_thinking_content(msg_obj)
         if thinking_text:
             owner.accumulated_reasoning = (owner.accumulated_reasoning or "") + thinking_text
-            _configurable = config_arg.get("configurable", {})
-            _session_id = _configurable.get("chat_session_id") or owner.chat_session_id
-            _message_id = _configurable.get("assistant_message_id")
-            if _session_id and _message_id:
-                try:
-                    from Django_xm.apps.research.services.writeback import (
-                        broadcast_stream_reasoning,
-                    )
+            block, _ = owner._timeline.append_reasoning(thinking_text)
+            if block is None:
+                return
+            try:
+                from Django_xm.apps.research.services.writeback import (
+                    broadcast_stream_reasoning,
+                )
 
-                    broadcast_stream_reasoning(
-                        session_id=_session_id,
-                        task_id=owner.thread_id,
-                        message_id=_message_id,
-                        content=owner.accumulated_reasoning,
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"[OfficialDeepAgent] 广播推理内容失败: "
-                        f"session={_session_id}, msg={_message_id}, err={e}"
-                    )
+                broadcast_stream_reasoning(
+                    task_id=owner.thread_id,
+                    message_id="",
+                    content=block.get("content") or "",
+                    blocks=owner._timeline.to_list(),
+                    block_id=block.get("id") or "",
+                    finished=False,
+                )
+            except Exception as e:
+                logger.warning(f"[OfficialDeepAgent] 广播推理内容失败: task={owner.thread_id}, err={e}")
 
     def handle_content_chunk(self, msg_obj: Any, config_arg: dict) -> None:
-        """消费 messages 模式 chunk：主 agent 图层正文累计 + 实时广播。
+        """消费 messages 模式 chunk：主 agent 正文写入时间线并实时广播到 task 频道。
 
-        原样迁移自 ``_process_chunk`` 内联段。**仅累计 AIMessageChunk**——
-        position 计算依赖该容器长度（publish_tool_event 读 owner._main_content），
-        容器仍在 owner 上；广播失败仅告警。
+        仅累计 AIMessageChunk（避免 ToolMessage 文本污染正文与 position 基准）。
         """
         owner = self._owner
-        # 主 agent 图层累计正文（position 注入依据 + 过程信息权威源）：
-        # messages 模式 chunk 含 AIMessageChunk（主 agent 模型输出）与
-        # ToolMessage（工具返回文本）。**仅累计 AIMessageChunk**——
-        # ToolMessage.content（如 spawn 返回的"子代理已启动..."）若混入
-        # main_content，会同时污染：① 正文渲染（工具文本重复显示在
-        # 主消息流）；② position 基准（len(_main_content) 掺入工具文本，
-        # 与前端最终 content 错位 → 工具卡切段乱序，wait/子代理卡被排末尾）。
-        # chat 链路同构实现（loop.py 用事件 content 累计，天然仅含 AI 文本）。
         from langchain_core.messages import AIMessageChunk
+
+        from Django_xm.common.messages import content_to_str
 
         _chunk_content = ""
         if isinstance(msg_obj, AIMessageChunk):
-            _chunk_content = getattr(msg_obj, "content", None) or ""
+            _chunk_content = content_to_str(getattr(msg_obj, "content", None) or "", sep="")
             if _chunk_content:
+                # 正文开始 → 结束当前思考段（按模型步骤分段）
+                self.close_active_reasoning(config_arg)
+                owner._timeline.append_text(_chunk_content)
                 owner._main_content += _chunk_content
-                # 实时广播主 agent 累计正文（对齐 chat 链路 chunk →
-                # STREAM_CONTENT_UPDATE），使前端 content 非空、
-                # position 内联工具卡生效（乱序根因修复）。节流由
-                # broadcast_stream_content 内部处理。
                 try:
                     from Django_xm.apps.research.services.writeback import (
                         broadcast_stream_content,
                     )
 
-                    _cfg_for_content = config_arg.get("configurable", {})
-                    _content_session_id = (
-                        _cfg_for_content.get("chat_session_id") or owner.chat_session_id
-                    )
-                    _content_message_id = (
-                        _cfg_for_content.get("assistant_message_id")
-                        or getattr(owner, "_assistant_message_id", "")
-                    )
                     broadcast_stream_content(
-                        session_id=_content_session_id,
                         task_id=owner.thread_id,
-                        message_id=_content_message_id,
+                        message_id="",
                         content=owner._main_content,
+                        blocks=owner._timeline.to_list(),
                     )
                 except Exception as _content_broadcast_err:
                     logger.warning(

@@ -57,12 +57,12 @@ class TestStreamReasoningNotPersisted(_ThrottleStateCleanup):
     def test_reasoning_broadcast_skips_history(self):
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="思考内容"
+                task_id="t1", message_id="m1", content="思考内容"
             )
         publish_mock.assert_called_once()
         args, kwargs = publish_mock.call_args
         self.assertEqual(args[0], EventType.STREAM_REASONING)
-        self.assertEqual(kwargs.get("session_id"), "s1")
+        self.assertIsNone(kwargs.get("session_id"))
         self.assertEqual(kwargs.get("task_id"), "t1")
         # E9 核心：中间态推理快照不入回放历史
         self.assertIs(kwargs.get("persist_history"), False)
@@ -71,7 +71,7 @@ class TestStreamReasoningNotPersisted(_ThrottleStateCleanup):
         """payload.data.content 为累积全量（前端覆盖语义），丢中间帧不丢最终态。"""
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="累积全文"
+                task_id="t1", message_id="m1", content="累积全文"
             )
         payload = publish_mock.call_args.args[1]
         self.assertEqual(payload["data"]["content"], "累积全文")
@@ -80,10 +80,10 @@ class TestStreamReasoningNotPersisted(_ThrottleStateCleanup):
         """节流窗口内（<0.2s）多次调用仅广播一次（既有节流语义保持）。"""
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="第一帧"
+                task_id="t1", message_id="m1", content="第一帧"
             )
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="第二帧"
+                task_id="t1", message_id="m1", content="第二帧"
             )
         publish_mock.assert_called_once()  # 窗口内合流，第二帧仅记录待下窗口补发
 
@@ -98,11 +98,11 @@ class TestStreamReasoningNotPersisted(_ThrottleStateCleanup):
             _time_module, "monotonic", side_effect=fake_monotonic
         ):
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="第一帧"
+                task_id="t1", message_id="m1", content="第一帧"
             )
             clock_now += writeback.REASONING_BROADCAST_INTERVAL_SECONDS + 0.01
             writeback.broadcast_stream_reasoning(
-                session_id="s1", task_id="t1", message_id="m1", content="最新帧"
+                task_id="t1", message_id="m1", content="最新帧"
             )
         self.assertEqual(publish_mock.call_count, 2)
         self.assertEqual(
@@ -118,21 +118,21 @@ class TestStreamContentNotPersisted(_ThrottleStateCleanup):
     def test_content_broadcast_skips_history(self):
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_content(
-                session_id="s1", task_id="t1", message_id="m1", content="过程正文"
+                task_id="t1", message_id="m1", content="过程正文"
             )
         publish_mock.assert_called_once()
         args, kwargs = publish_mock.call_args
         self.assertEqual(args[0], EventType.STREAM_CONTENT_UPDATE)
-        self.assertEqual(kwargs.get("session_id"), "s1")
+        self.assertIsNone(kwargs.get("session_id"))
         self.assertEqual(kwargs.get("task_id"), "t1")
         # E9 核心：正文快照不入回放历史
         self.assertIs(kwargs.get("persist_history"), False)
 
     def test_content_independent_research_empty_session(self):
-        """独立深度研究（session_id=None）：仍广播到 task 频道且不入历史。"""
+        """研究事件只发 task 频道且不入历史。"""
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_content(
-                session_id=None, task_id="t1", message_id="", content="正文"
+                task_id="t1", message_id="", content="正文"
             )
         args, kwargs = publish_mock.call_args
         self.assertEqual(args[0], EventType.STREAM_CONTENT_UPDATE)
@@ -144,10 +144,10 @@ class TestStreamContentNotPersisted(_ThrottleStateCleanup):
         """节流窗口内（<0.5s）多次调用仅广播一次（既有节流语义保持）。"""
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_content(
-                session_id="s1", task_id="t1", message_id="m1", content="第一帧"
+                task_id="t1", message_id="m1", content="第一帧"
             )
             writeback.broadcast_stream_content(
-                session_id="s1", task_id="t1", message_id="m1", content="第二帧"
+                task_id="t1", message_id="m1", content="第二帧"
             )
         publish_mock.assert_called_once()
 
@@ -163,8 +163,7 @@ class TestTerminalEventsKeepHistory(SimpleTestCase):
         """
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_completed(
-                chat_session_id="s1",
-                task_id="t1",
+                "t1",
                 success=True,
                 final_report="最终报告",
                 message_id="m1",
@@ -175,6 +174,8 @@ class TestTerminalEventsKeepHistory(SimpleTestCase):
         self.assertEqual(args[0], EventType.STREAM_COMPLETED)
         # 终态事件未覆盖 persist_history → publish_event_sync 默认 True → 入历史
         self.assertTrue(kwargs.get("persist_history", True))
+        self.assertEqual(kwargs.get("task_id"), "t1")
+        self.assertIsNone(kwargs.get("session_id"))
         payload = args[1]
         self.assertEqual(payload["content"], "最终全量正文")
         self.assertTrue(payload["finalized"])
@@ -183,8 +184,7 @@ class TestTerminalEventsKeepHistory(SimpleTestCase):
         """终态伴随的 task_status_changed（user 频道）同样默认入历史。"""
         with patch(PUBLISH_SYNC) as publish_mock:
             writeback.broadcast_stream_completed(
-                chat_session_id=None,
-                task_id="t1",
+                "t1",
                 success=False,
                 error="执行失败",
                 user_id=1,

@@ -355,14 +355,18 @@ class EventPublishingTests(unittest.TestCase):
             mock.patch(f"{_WRITEBACK_MODULE}.broadcast_stream_reasoning") as br,
         ):
             publisher.handle_reasoning_chunk(object(), reasoning_cfg)
-            # 缺 session/message_id 时不广播，但仍累计
+            # 研究事件只发 task 频道：不依赖 session/message_id，两次都广播
             publisher.handle_reasoning_chunk(object(), {"configurable": {}})
 
         self.assertEqual(adapter.accumulated_reasoning, "思考思考")
-        # 首次调用时广播的是当时点的累积内容（第二次调用缺 id 不广播）
-        br.assert_called_once_with(
-            session_id="cs-1", task_id="task-1", message_id="m1", content="思考"
-        )
+        br.assert_called()
+        br_kwargs = br.call_args_list[0].kwargs
+        self.assertNotIn("session_id", br_kwargs)
+        self.assertEqual(br_kwargs["task_id"], "task-1")
+        self.assertEqual(br_kwargs["message_id"], "")
+        self.assertEqual(br_kwargs["content"], "思考")
+        self.assertFalse(br_kwargs["finished"])
+        self.assertEqual(br_kwargs["blocks"][0]["content"], "思考")
 
         with mock.patch(f"{_WRITEBACK_MODULE}.broadcast_stream_content") as bc:
             publisher.handle_content_chunk(AIMessageChunk(content="你好"), reasoning_cfg)
@@ -370,9 +374,12 @@ class EventPublishingTests(unittest.TestCase):
             publisher.handle_content_chunk(object(), reasoning_cfg)
 
         self.assertEqual(adapter._main_content, "你好")
-        bc.assert_called_once_with(
-            session_id="cs-1", task_id="task-1", message_id="m1", content="你好"
-        )
+        bc.assert_called_once()
+        bc_kwargs = bc.call_args.kwargs
+        self.assertEqual(bc_kwargs["task_id"], "task-1")
+        self.assertEqual(bc_kwargs["message_id"], "")
+        self.assertEqual(bc_kwargs["content"], "你好")
+        self.assertEqual(bc_kwargs["blocks"][-1]["content"], "你好")
 
 
 if __name__ == "__main__":

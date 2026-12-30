@@ -2,8 +2,7 @@
 
 覆盖 GET /api/v1/approvals/metrics/snapshot/：
 - 管理员（IsAdminUser）：200，返回 approval_metrics.snapshot() 全量计数
-  （pending_count / total 5 项 / risk_distribution 3 项 / sandbox / high_risk_windows /
-  latency / thresholds）
+  （pending_count / total 5 项 / risk_distribution 3 项 / sandbox / latency）
 - 普通用户：403
 - 未认证：401
 
@@ -79,14 +78,10 @@ class ApprovalMetricsSnapshotViewTests(TestCase):
         for key in ("success", "failure", "success_rate"):
             self.assertIn(key, sandbox, key)
 
-        # 熔断窗口聚合 / 延迟 / 阈值
-        self.assertIn("high_risk_windows", data)
+        # 延迟
         self.assertIn("latency", data)
         self.assertIn("avg_approval_time_seconds", data["latency"])
         self.assertIn("sample_count", data["latency"])
-        self.assertIn("thresholds", data)
-        self.assertIn("high_risk_window_seconds", data["thresholds"])
-        self.assertIn("high_risk_window_threshold", data["thresholds"])
 
     def test_admin_response_matches_snapshot_call(self):
         """端点透传 approval_metrics.snapshot()，与直接调用输出一致。"""

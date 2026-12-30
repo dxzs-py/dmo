@@ -499,7 +499,6 @@ class SessionExecutor:
             await publish_task_status(
                 task_id=self.thread_id,
                 status=status,
-                cross_module_id=self.session_id or None,
                 **kw,
             )
         except Exception as e:
@@ -695,9 +694,9 @@ class ResearchSessionExecutor(SessionExecutor):
             await self._writeback_and_broadcast(
                 result.main_content or result.final_report,
                 success=True,
-                reasoning_content=result.reasoning,
                 subagent_contents=result.subagent_contents,
                 tool_entries=result.tool_entries,
+                blocks=getattr(result, "blocks", None) or None,
                 final_report=result.final_report,
             )
             await self._schedule_sandbox_cleanup()
@@ -738,24 +737,23 @@ class ResearchSessionExecutor(SessionExecutor):
         content: str,
         *,
         success: bool,
-        reasoning_content: str = "",
         subagent_contents: dict | None = None,
         tool_entries: dict | None = None,
+        blocks: list | None = None,
         final_report: str = "",
         error_code: str = "",
     ) -> None:
-        """回写 ChatMessage + 广播 stream_completed（聊天深度研究场景）。
+        """研究收尾统一落库 + 广播（独立研究与聊天深研同一条链路）。
 
-        error_code（A1.4）：失败时的分类错误码，透传到 stream_completed payload
-        （对齐 chat 链失败终态结构：error 文案 + error_code），空字符串不透传。
+        - ResearchTask 原子写全量终态快照（唯一权威，不依赖 ChatMessage 是否存在）；
+        - 有关联 ChatMessage 时仅最小桥接最终报告文本 + message_updated；
+        - 广播 stream_completed 到 task 频道（+ user 频道 task_status_changed）。
         """
-        if not self.session_id:
-            return
         try:
             from Django_xm.apps.research.models import ResearchTask
             from Django_xm.apps.research.services.writeback import (
                 broadcast_stream_completed,
-                writeback_to_chat_message,
+                finalize_research_writeback,
             )
 
             task = await sync_to_async(
@@ -763,28 +761,28 @@ class ResearchSessionExecutor(SessionExecutor):
             )()
             if task is None:
                 return
-            message_id = await sync_to_async(writeback_to_chat_message)(
+            message_id = await sync_to_async(finalize_research_writeback)(
                 self.thread_id,
                 content,
-                success=success,
+                success,
                 chat_session_id=self.session_id,
-                reasoning_content=reasoning_content,
                 subagent_contents=subagent_contents,
                 tool_entries=tool_entries,
+                blocks=blocks,
+                final_report=final_report,
             )
             await sync_to_async(broadcast_stream_completed)(
-                self.session_id,
                 self.thread_id,
                 success=success,
-                final_report=final_report if success else None,
-                error=None if success else content,
+                final_report=final_report if success else "",
+                error="" if success else content,
                 error_code=error_code,
                 message_id=message_id,
                 user_id=task.created_by_id,
                 content=content if success else "",
             )
         except Exception as e:
-            logger.warning(f"[SessionExecutor] 回写 ChatMessage 失败: {e}")
+            logger.warning(f"[SessionExecutor] 研究收尾落库/广播失败: {e}")
 
     # ------------------------------------------------------------------
     # 域钩子实现
@@ -864,6 +862,7 @@ class ResearchSessionExecutor(SessionExecutor):
         subagent_contents: dict | None = None,
         tool_entries: dict | None = None,
         main_content: str | None = None,
+        blocks: list | None = None,
     ) -> None:
         """挂起前落库研究内存态（子代理工具条目 + 图层正文 + 主代理累计正文）到 DB。
 
@@ -872,7 +871,7 @@ class ResearchSessionExecutor(SessionExecutor):
         保证挂起期间刷新浏览器、服务重启恢复后可还原子代理工具卡、图层正文
         与主代理累计正文（adapter 内存态随协程/实例销毁而丢失，DB 是唯一可还原源）。
         """
-        if not subagent_contents and not tool_entries and not main_content:
+        if not subagent_contents and not tool_entries and not main_content and not blocks:
             return
         try:
             from Django_xm.apps.research.services.writeback import persist_research_progress
@@ -882,6 +881,7 @@ class ResearchSessionExecutor(SessionExecutor):
                 subagent_contents=subagent_contents,
                 tool_entries=tool_entries,
                 main_content=main_content,
+                blocks=blocks,
             )
         except Exception:
             logger.warning(
@@ -912,6 +912,13 @@ class ResearchSessionExecutor(SessionExecutor):
         subagent_contents = baseline.get("subagent_contents") or {}
         tool_entries = baseline.get("tool_entries") or {}
         main_content = baseline.get("content") or ""
+        blocks = baseline.get("blocks") or []
+        if blocks and hasattr(agent, "restore_timeline"):
+            agent.restore_timeline(blocks)
+            logger.info(
+                f"[SessionExecutor] 恢复基线注入 timeline blocks: thread_id={self.thread_id}, "
+                f"count={len(blocks)}"
+            )
         if main_content and hasattr(agent, "_main_content"):
             # 主代理累计正文恢复：position 注入依据（len(_main_content)）+ 最终写回权威源。
             # 服务重启/审批恢复后新建 adapter 从空开始，若不恢复，恢复轮 position 回退为 0，
@@ -972,6 +979,7 @@ class ResearchSessionExecutor(SessionExecutor):
             "subagent_contents": dict(subagent_contents),
             "tool_entries": tool_entries,
             "content": task.content or "",
+            "blocks": list(task.blocks or []),
         }
 
     # ------------------------------------------------------------------
@@ -1055,6 +1063,7 @@ class ResearchSessionExecutor(SessionExecutor):
                 getattr(agent, "subagent_contents", None),
                 getattr(agent, "_tool_entries", None),
                 getattr(agent, "_main_content", "") or None,
+                getattr(getattr(agent, "_timeline", None), "to_list", lambda: None)(),
             )
         # 4.5 chat 侧收尾（2026-10-06 缺陷修复）：取消即时同步聊天模块——回写关联
         #     ChatMessage 终止语义 + 广播 stream_completed(stopped=true) 到
@@ -1110,6 +1119,7 @@ class ResearchSessionExecutor(SessionExecutor):
             getattr(result, "subagent_contents", None),
             getattr(result, "tool_entries", None),
             getattr(result, "main_content", "") or None,
+            getattr(result, "blocks", None) or None,
         )
 
         await _update_task_status(
@@ -1155,6 +1165,7 @@ class ResearchSessionExecutor(SessionExecutor):
                 getattr(agent, "subagent_contents", None),
                 getattr(agent, "_tool_entries", None),
                 getattr(agent, "_main_content", "") or None,
+                getattr(getattr(agent, "_timeline", None), "to_list", lambda: None)(),
             )
         # 状态标签实时同步：进入"等待审批"
         await _update_task_status(
@@ -1592,6 +1603,7 @@ class ChatSessionExecutor(SessionExecutor):
         self.params["resume_content"] = baseline.get("resume_content") or ""
         self.params["resume_subagent_contents"] = baseline.get("resume_subagent_contents") or {}
         self.params["resume_tool_entries"] = baseline.get("resume_tool_entries") or {}
+        self.params["resume_blocks"] = baseline.get("resume_blocks") or []
 
     @staticmethod
     def _load_chat_resume_baseline(session_id: str, message_id: str) -> dict:
@@ -1642,4 +1654,5 @@ class ChatSessionExecutor(SessionExecutor):
             "resume_content": assistant_msg.content or "",
             "resume_subagent_contents": dict(subagent_contents),
             "resume_tool_entries": tool_entries,
+            "resume_blocks": list(assistant_msg.blocks or []),
         }

@@ -115,7 +115,6 @@ class TestResearchSubagentContentFullSnapshot(SimpleTestCase):
         self.assertEqual(payloads[1]["data"]["reasoning_content"], "思考一思考二")
         self.assertEqual(payloads[1]["source"], "deep_research")
         self.assertEqual(payloads[1]["source_id"], "t1")
-        self.assertEqual(payloads[1]["message_id"], "m1")
 
     def test_duplicate_msg_id_not_republished(self):
         """审批 resume 重放同一条 AIMessage（同 msg_id）→ 不重复累计、不重复广播。"""
@@ -139,8 +138,8 @@ class TestResearchSubagentContentFullSnapshot(SimpleTestCase):
         self.assertEqual(mock_publish.await_count, 1)
         self.assertEqual(self.owner.subagent_contents["sa1"]["content"], "第一轮")
 
-    def test_publish_routes_both_channels_and_skips_history(self):
-        """session + task 双频道路由 + persist_history=False（回放窗口保护）。"""
+    def test_publish_routes_task_only_and_skips_history(self):
+        """研究事件只发 task 频道（不复制 session）+ persist_history=False（回放窗口保护）。"""
         with patch(PUBLISH_EVENT, new_callable=AsyncMock) as mock_publish, patch(
             PERSIST_SUB_SNAPSHOT
         ):
@@ -154,7 +153,7 @@ class TestResearchSubagentContentFullSnapshot(SimpleTestCase):
         mock_publish.assert_awaited_once()
         kwargs = mock_publish.await_args.kwargs
         self.assertIs(kwargs.get("persist_history"), False)
-        self.assertEqual(kwargs.get("session_id"), "s1")
+        self.assertIsNone(kwargs.get("session_id"))
         self.assertEqual(kwargs.get("task_id"), "t1")
         self.assertEqual(kwargs.get("subagent_thread_id"), "sa1")
 

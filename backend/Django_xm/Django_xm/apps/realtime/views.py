@@ -137,7 +137,11 @@ class SnapshotView(APIView):
         # approval_index 复用 build_approval_index_item 构建完整字段（与 WebSocket 事件
         # approval payload 对齐），确保快照 API 返回的 tool_calls.approval 包含
         # title/description/operation/risk_level 等 UI 展示字段。
-        approvals_qs = Approval.objects.filter(chat_session_id=session_id)
+        # 深度研究审批归属研究任务域（task 频道 + ResearchTask 快照），
+        # 不进入聊天会话快照，避免被重建进 ChatMessage.tool_calls。
+        approvals_qs = Approval.objects.filter(chat_session_id=session_id).exclude(
+            source=Approval.Source.DEEP_RESEARCH
+        )
         approvals_data = []
         approval_index = {}
         for apv in approvals_qs:

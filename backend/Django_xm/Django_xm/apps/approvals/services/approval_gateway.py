@@ -14,13 +14,6 @@
     - chat / deep_research source：均返回 None（已发布信令，调用方返回 JSON 响应）
     - 未知 source：抛出 ValueError
 
-熔断机制（F3）：
-    route_resume 前检查同一 source_id 在滑动窗口内的 HIGH 级操作数，
-    超过阈值时抛出 CircuitBreakerError，调用方（views）捕获后：
-    - 标记审批为 rejected（circuit_broken 原因）
-    - 以 rejection resume_value 恢复 agent（让 agent 调整策略）
-    - 返回熔断错误响应给前端
-
 依赖关系：
     - chat 模块：common.signal_bus.publish_signal（Redis 信令）
     - deep_research 模块：common.signal_bus.publish_signal（Redis 信令）
@@ -32,37 +25,8 @@ from typing import Any
 
 from Django_xm.apps.approvals.models import Approval
 from Django_xm.common.constants import TIMEOUT_DECISION
-from Django_xm.common.observability.approval_metrics import (
-    HIGH_RISK_WINDOW_THRESHOLD,
-    approval_metrics,
-)
-from Django_xm.common.risk_levels import RiskLevel
 
 logger = logging.getLogger(__name__)
-
-
-class CircuitBreakerError(Exception):
-    """高频高危熔断异常。
-
-    当同一 source_id 在滑动窗口内 HIGH 级操作数超过阈值时抛出。
-    调用方（ApprovalResumeView / ApprovalRejectView）捕获后：
-    1. 标记审批为 rejected（extra.circuit_broken=True）
-    2. 以 rejection resume_value 恢复 agent，让 agent 调整策略
-    3. 返回熔断错误响应给前端
-
-    Attributes:
-        source_id: 触发熔断的会话/任务 ID
-        window_count: 当前窗口内 HIGH 级操作数
-        threshold: 熔断阈值
-    """
-
-    def __init__(self, source_id: str, window_count: int, threshold: int):
-        self.source_id = source_id
-        self.window_count = window_count
-        self.threshold = threshold
-        super().__init__(
-            f"高频高危熔断: source_id={source_id}, 窗口内 HIGH 级操作数={window_count} 超过阈值={threshold}"
-        )
 
 
 class ApprovalGateway:
@@ -91,10 +55,6 @@ class ApprovalGateway:
     ):
         """路由审批恢复请求到正确的执行环境。
 
-        熔断检查（F3）：在路由前检查同一 source_id 的 HIGH 级操作滑动窗口。
-        仅对 HIGH 级审批且用户批准（approved=True）时触发检查。
-        熔断时抛出 CircuitBreakerError，调用方负责标记 rejected 并以 rejection 恢复 agent。
-
         Args:
             request: HTTP 请求对象（保留签名兼容，chat 路径不再读取 request.data）
             approval: Approval 模型实例
@@ -109,17 +69,12 @@ class ApprovalGateway:
             - chat / deep_research source：返回 None（已发布 Redis 信令唤醒执行服务）
 
         Raises:
-            CircuitBreakerError: HIGH 级操作数超过滑动窗口阈值
             ValueError: 不支持的审批来源
         """
         logger.info(
             f"[ApprovalGateway] route_resume 入口: source={approval.source}, "
             f"interrupt_id={approval.interrupt_id}, approved={approved}"
         )
-
-        # F3 熔断检查：仅对用户批准的 HIGH 级操作触发
-        if approved and self._is_high_risk_approval(approval):
-            self._check_circuit_breaker(approval)
 
         if approval.source == Approval.Source.CHAT:
             return self._resume_chat(
@@ -146,53 +101,6 @@ class ApprovalGateway:
                 f"[ApprovalGateway] 不支持的审批来源: source={approval.source}, interrupt_id={approval.interrupt_id}"
             )
             raise ValueError(f"不支持的审批来源: {approval.source}")
-
-    @staticmethod
-    def _is_high_risk_approval(approval: Approval) -> bool:
-        """判断审批是否为 HIGH 级风险操作（从 approval.extra.risk_level 读取）。"""
-        approval_extra = approval.extra if isinstance(approval.extra, dict) else {}
-        risk_level_str = approval_extra.get("risk_level")
-        if risk_level_str:
-            try:
-                return RiskLevel(risk_level_str) == RiskLevel.HIGH
-            except ValueError:
-                pass
-        return False
-
-    @staticmethod
-    def _check_circuit_breaker(approval: Approval) -> None:
-        """检查单会话高频高危熔断（F3）。
-
-        同一 source_id 在滑动窗口（5 分钟）内 HIGH 级操作数超过阈值（10）时，
-        抛出 CircuitBreakerError，阻止本次 HIGH 级操作执行。
-
-        熔断后调用方职责：
-        1. 标记审批为 rejected（extra.circuit_broken=True）
-        2. 以 rejection resume_value 恢复 agent，让 agent 收到拒绝后调整策略
-        3. 返回熔断错误响应给前端
-
-        Args:
-            approval: Approval 模型实例
-
-        Raises:
-            CircuitBreakerError: 窗口内 HIGH 级操作数超过阈值
-        """
-        source_id = approval.source_id or ""
-        if not source_id:
-            return  # 无 source_id 无法计数，跳过熔断检查
-
-        window_count = approval_metrics.get_high_risk_window_count(source_id)
-        if window_count > HIGH_RISK_WINDOW_THRESHOLD:
-            logger.warning(
-                f"[ApprovalGateway] 熔断触发: source_id={source_id}, "
-                f"window_count={window_count}, threshold={HIGH_RISK_WINDOW_THRESHOLD}, "
-                f"interrupt_id={approval.interrupt_id}, tool_name={approval.tool_name}"
-            )
-            raise CircuitBreakerError(
-                source_id=source_id,
-                window_count=window_count,
-                threshold=HIGH_RISK_WINDOW_THRESHOLD,
-            )
 
     def _resume_chat(
         self,

@@ -53,6 +53,7 @@ from Django_xm.apps.research.services.result_extraction import (
     scan_disk_files,
 )
 from Django_xm.apps.research.services.resume_protocol import handle_resume_interrupt
+from Django_xm.common.timeline import Timeline, add_tool_block
 
 logger = get_logger(__name__)
 
@@ -111,6 +112,8 @@ class OfficialDeepAgentAdapter:
         # 图层 position。跨审批 resume / 业务等待挂起持续累计（同一 adapter 复用），
         # 挂起/完成时随结果落库，供前端刷新后恢复主 agent 过程正文。
         self._main_content = ""
+        # 统一有序工作流时间线（主 agent 思考/正文/工具按真实顺序；落库 ResearchTask.blocks）
+        self._timeline = Timeline()
         # D4/P2-10：会话 Token 预算熔断标记（超限时由 _check_session_budget 置位，
         # 随 result.budget_exceeded 携带到上层）
         self._budget_exceeded: bool = False
@@ -435,32 +438,29 @@ class OfficialDeepAgentAdapter:
                     {
                         "source": EventSource.DEEP_RESEARCH,
                         "source_id": self.thread_id,
-                        "session_id": self.chat_session_id or "",
                         "data": {
-                            "session_id": self.chat_session_id or self.thread_id,
                             "used_tokens": info.get("total"),
                             "budget_limit": info.get("limit"),
                         },
                     },
-                    session_id=self.chat_session_id or None,
                     task_id=self.thread_id,
                 )
             except Exception:
                 logger.exception("[OfficialDeepAgent] budget_exceeded 事件发布失败（熔断继续）")
             # 正文追加系统提示并广播（随 result.main_content 落库，对齐 chat
             # "正文追加系统提示 → finalizer 持久化"语义）
+            self._timeline.close_reasoning()
+            self._timeline.append_text(_BUDGET_EXCEEDED_NOTICE)
             self._main_content += _BUDGET_EXCEEDED_NOTICE
             self._budget_exceeded = True
             try:
                 from Django_xm.apps.research.services.writeback import broadcast_stream_content
 
-                _cfg_budget = config.get("configurable") or {}
                 broadcast_stream_content(
-                    session_id=self.chat_session_id,
                     task_id=self.thread_id,
-                    message_id=_cfg_budget.get("assistant_message_id")
-                    or getattr(self, "_assistant_message_id", ""),
+                    message_id="",
                     content=self._main_content,
+                    blocks=self._timeline.to_list(),
                 )
             except Exception as _budget_broadcast_err:
                 logger.warning(
@@ -718,11 +718,14 @@ class OfficialDeepAgentAdapter:
                 # 业务等待挂起（spec D4）：父 Graph 暂停，返回 suspended 结果，
                 # 由执行器注册 awaiter 并退出父协程（不 finalize、不 Command(resume)）。
                 if subagent_wait_suspend is not None:
+                    event_publisher.close_active_reasoning(config)
                     return {
                         "success": False,
                         "suspended": True,
                         "task_ids": subagent_wait_suspend["task_ids"],
                         "interrupt_id": subagent_wait_suspend["interrupt_id"],
+                        "main_content": self._main_content,
+                        "blocks": self._timeline.to_list(),
                     }
 
                 # 流结束后检查是否有实时回调收集的审批结果
@@ -738,6 +741,9 @@ class OfficialDeepAgentAdapter:
                 else:
                     # 无中断，流已完成，提取最终结果
                     break
+
+            # 收尾：关闭仍进行中的思考段（广播完成态事件）
+            event_publisher.close_active_reasoning(config)
 
             # 从 checkpointer 获取最终状态
             final_state = await self.graph.aget_state(config)
@@ -771,6 +777,7 @@ class OfficialDeepAgentAdapter:
             # 落库（ChatMessage.content / ResearchTask.content），供前端刷新后
             # 恢复主 agent 过程正文（position 内联对齐的权威正文）。
             result["main_content"] = self._main_content
+            result["blocks"] = self._timeline.to_list()
             # D4/P2-10：预算熔断标记（对齐 chat data["_budget_exceeded"]），
             # 供上层（research_runner/session_executor）感知非正常终止原因。
             if self._budget_exceeded:
@@ -795,6 +802,11 @@ class OfficialDeepAgentAdapter:
                 "error": error_msg,
             }
 
+    def restore_timeline(self, blocks: list | None) -> None:
+        """恢复挂起前已持久化的时间线基线（服务重启/业务等待续跑）。"""
+        if isinstance(blocks, list) and blocks:
+            self._timeline = Timeline(blocks)
+
     async def _publish_tool_event(self, evt: dict[str, Any]) -> None:
         """发布单个工具调用生命周期事件到实时频道（E6 拆分：实现委托发布边界）。
 
@@ -810,6 +822,20 @@ class OfficialDeepAgentAdapter:
         position 绑定、条目聚合、参数兜底、PENDING 补发防护）——payload 形状
         与发布顺序不变。
         """
+        event_type = evt.get("event_type")
+        event_value = getattr(event_type, "value", str(event_type))
+        tool_call_id = evt.get("tool_call_id") or ""
+        if event_value == "tool_call_pending" and tool_call_id:
+            subagent_thread_id = evt.get("subagent_thread_id") or ""
+            if subagent_thread_id:
+                entry = self.subagent_contents.setdefault(
+                    subagent_thread_id, {"content": "", "reasoning_content": ""}
+                )
+                add_tool_block(entry, tool_call_id)
+            else:
+                # 主 agent：工具调用落地前结束当前思考段并广播完成态事件
+                self._event_publisher.close_active_reasoning(self._last_config)
+                self._timeline.add_tool(tool_call_id)
         await self._event_publisher.publish_tool_event(evt)
 
     async def _rebuild_with_degraded_tools(self, degraded_tools: list[Any]) -> Any | None:

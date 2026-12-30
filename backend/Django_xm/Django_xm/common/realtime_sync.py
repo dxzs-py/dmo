@@ -2,26 +2,24 @@
 
 设计目标：
 1. 三模块（chat / deep_research / learning）共享同一套发布逻辑
-2. 跨模块同步通过 cross_module_id 显式表达，不再隐式路由
+2. 深度研究为独立任务域，所有研究执行事件只发 task:{task_id} 频道
 3. parameters / message_id / graph_interrupt_id 由调用方显式传入，
    服务层强制 schema 校验，杜绝字段缺失
 
 模块与频道路由映射（由 _resolve_channels 统一处理）：
     CHAT          → session:{module_id}
     LEARNING      → session:{module_id}
-    DEEP_RESEARCH + cross_module_id → session:{cross_module_id} + task:{module_id}（双频道）
-    DEEP_RESEARCH 无 cross_module_id → task:{module_id}
+    DEEP_RESEARCH → task:{module_id}（唯一频道；chat 关联仅作元数据）
 
 注意：chat 子代理审批路由到主会话频道，由审批归属逻辑保证（审批创建时
 source_id 写入根会话 ID 而非子代理线程，见
 langgraph_adapter._create_approvals_from_interrupts 的 root_session_id 兜底链），
 本文件不做任何频道路由覆盖。
 
-跨模块场景（chat 模块的深度研究模式）：
-    模块 = DEEP_RESEARCH, module_id = task_id, cross_module_id = chat_session_id
-    → 同时广播到 session:{chat_session_id} 和 task:{task_id}
-    → chat 模块前端订阅 session 频道，deep_research 模块前端订阅 task 频道
-    → 两个模块的前端都收到同一事件，状态自动一致
+聊天模块深度研究模式：
+    ChatMessage 仅保存 research_task_id 引用；其内嵌的共享研究工作区
+    与独立深度研究页同样订阅 task:{task_id} 频道读取研究过程与审批，
+    研究事件不再向 session:{chat_session_id} 复制广播。
 
 使用方式：
     from Django_xm.common.realtime_sync import publish_tool_call, publish_approval
@@ -131,7 +129,7 @@ def _run_sync_publish(
 def _resolve_channels(
     module: EventSource,
     module_id: str,
-    cross_module_id: str | None,
+    cross_module_id: str | None = None,
 ) -> tuple[str | None, str | None]:
     """解析频道路由（三模块统一）。
 
@@ -141,28 +139,20 @@ def _resolve_channels(
             - CHAT: session_id
             - DEEP_RESEARCH: task_id
             - LEARNING: thread_id（作为 session_id）
-        cross_module_id: 跨模块同步目标 ID
-            - 仅 DEEP_RESEARCH 关联 chat 时为 chat_session_id
-            - 其他场景为 None
+        cross_module_id: 保留参数（chat 关联元数据不再参与频道路由）
 
     Returns:
         (session_id, task_id) 二元组：
         - CHAT: (module_id, None) → 仅 session 频道
         - LEARNING: (module_id, None) → 仅 session 频道
-        - DEEP_RESEARCH + cross_module_id: (cross_module_id, module_id) → 双频道
-        - DEEP_RESEARCH 无 cross_module_id: (None, module_id) → 仅 task 频道
+        - DEEP_RESEARCH: (None, module_id) → 仅 task 频道
     """
     if module in (EventSource.CHAT, EventSource.LEARNING):
         return module_id, None
     elif module == EventSource.DEEP_RESEARCH:
-        if cross_module_id:
-            # 关联 chat 场景：session + task 双频道
-            # session_id = cross_module_id (chat_session_id)
-            # task_id = module_id (task_id)
-            return cross_module_id, module_id
-        else:
-            # 独立模式：仅 task 频道
-            return None, module_id
+        # 深度研究独立任务域：研究执行事件只发 task:{task_id}，
+        # 不向 session:{chat_session_id} 复制广播（聊天页通过共享工作区订阅 task 频道）。
+        return None, module_id
     elif module in (EventSource.WORKFLOW, EventSource.AGENT):
         # v5 预留：新模块默认路由到 session 频道
         return module_id, None
@@ -500,9 +490,7 @@ async def publish_task_status(
         updated_at 为 ISO 8601 字符串（与工具事件 created_at/completed_at 协议一致，
         前端 toCamelCase 后为 updatedAt）。
 
-    频道路由（复用 _resolve_channels）：
-        - 独立深度研究（无 cross_module_id）→ 仅 task 频道
-        - 聊天关联深度研究（cross_module_id=chat_session_id）→ session + task 双频道
+    频道路由（复用 _resolve_channels）：始终仅 task 频道。
 
     Args:
         task_id: 深度研究任务 ID（module_id）
@@ -510,7 +498,7 @@ async def publish_task_status(
         current_step: 当前阶段描述（如 research_started / awaiting_approval）
         final_report: 最终报告（仅 completed 时非空）
         error: 错误信息（仅 failed 时非空）
-        cross_module_id: 跨模块同步目标 ID（聊天关联场景传 chat_session_id）
+        cross_module_id: chat 关联元数据（仅入 payload，不参与路由）
         extra: 追加字段（透传到 payload）
     """
     payload = {

@@ -109,7 +109,10 @@ def build_approval_index(session_id):
         logger.warning(f"[approval_helpers] 获取 Approval 模型失败: {e}")
         return {}
 
-    approvals_qs = Approval.objects.filter(chat_session_id=session_id)
+    # 深度研究审批归属研究任务域（ResearchTask.tool_calls），不参与 ChatMessage 工具卡重建
+    approvals_qs = Approval.objects.filter(chat_session_id=session_id).exclude(
+        source=Approval.Source.DEEP_RESEARCH
+    )
     index = {}
     for apv in approvals_qs:
         extra = apv.extra if isinstance(apv.extra, dict) else {}

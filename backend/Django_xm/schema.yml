@@ -177,7 +177,7 @@ paths:
         - pending_count / total（created/approved/rejected/timeout/auto_approved）
         - risk_distribution（safe/controlled/high）
         - sandbox（success/failure/success_rate）
-        - high_risk_windows（F3 熔断窗口聚合） / latency / thresholds
+        - latency / thresholds
 
         Redis 不可用时指标采集器静默降级，返回全 0 快照而非抛异常。
       tags:
@@ -235,8 +235,6 @@ paths:
                           success_rate:
                             type: number
                             nullable: true
-                      high_risk_windows:
-                        type: object
                       latency:
                         type: object
                       thresholds:
@@ -1912,6 +1910,8 @@ components:
           title: 审批数据
         reasoning:
           title: 推理
+        blocks:
+          readOnly: true
         subagent_contents:
           readOnly: true
         background_tasks:
@@ -1979,6 +1979,7 @@ components:
       - attachment_ids
       - attachments
       - background_tasks
+      - blocks
       - created_at
       - id
       - research_task_deleted
@@ -2315,6 +2316,8 @@ components:
           title: 审批数据
         reasoning:
           title: 推理
+        blocks:
+          readOnly: true
         subagent_contents:
           readOnly: true
         background_tasks:

@@ -22,7 +22,7 @@ from Django_xm.apps.approvals.mixins import BaseApprovalAccessMixin
 from Django_xm.apps.approvals.models import Approval
 from Django_xm.apps.approvals.serializers import ApprovalWriteSerializer
 from Django_xm.apps.approvals.services import approval_service
-from Django_xm.apps.approvals.services.approval_gateway import CircuitBreakerError, gateway
+from Django_xm.apps.approvals.services.approval_gateway import gateway
 from Django_xm.apps.core.throttling import SensitiveOperationRateThrottle
 from Django_xm.common.error_codes import ErrorCode
 from Django_xm.common.exceptions import BaseAppError
@@ -186,7 +186,6 @@ def _check_batch_and_route(
         )
 
     # 统一路由：Gateway 根据 source 路由到 Redis 信令唤醒执行服务
-    # F3 熔断保护：HIGH 级操作超过滑动窗口阈值时，Gateway 抛出 CircuitBreakerError
     try:
         gateway.route_resume(
             request,
@@ -195,25 +194,6 @@ def _check_batch_and_route(
             graph_interrupt_id=graph_interrupt_id,
             langgraph_resume_id=langgraph_resume_id,
             approved=approved,
-        )
-    except CircuitBreakerError as cb_err:
-        # 熔断处理：标记审批为 rejected（circuit_broken），以 rejection 恢复 agent
-        logger.warning(f"{log_prefix} 熔断触发: {cb_err}, interrupt_id={interrupt_id}, tool_name={approval.tool_name}")
-        # 1. 标记审批为 rejected（circuit_broken 原因）
-        approval_service.complete_approval(
-            interrupt_id=interrupt_id,
-            state=Approval.State.REJECTED,
-            extra={"circuit_broken": True},
-        )
-        # 2. 以 rejection 恢复 agent（resume_value=False），让 agent 调整策略
-        # approved=False 跳过熔断检查，避免递归
-        gateway.route_resume(
-            request,
-            approval,
-            False,
-            graph_interrupt_id=graph_interrupt_id,
-            langgraph_resume_id=langgraph_resume_id,
-            approved=False,
         )
     except ValueError as ve:
         # 不支持的审批来源（gateway.route_resume 抛出 ValueError）
@@ -311,7 +291,6 @@ class ApprovalResumeView(BaseApprovalAccessMixin, APIView):
             raise BaseAppError("请求处理失败，请稍后重试", business_code=ErrorCode.VALIDATION_FAILED) from None
 
         approval = result["approval"]
-
         logger.info(
             f"[ApprovalResumeView] result: interrupt_id={interrupt_id}, "
             f"state={result.get('state')}, idempotent={result.get('idempotent')}, "
@@ -360,7 +339,7 @@ class ApprovalMetricsSnapshotView(APIView):
     - pending_count / total（created/approved/rejected/timeout/auto_approved）
     - risk_distribution（safe/controlled/high）
     - sandbox（success/failure/success_rate）
-    - high_risk_windows（F3 熔断窗口聚合） / latency / thresholds
+    - latency / thresholds
 
     Redis 不可用时指标采集器静默降级，返回全 0 快照而非抛异常。
     """
@@ -404,7 +383,6 @@ class ApprovalMetricsSnapshotView(APIView):
                                     "success_rate": {"type": "number", "nullable": True},
                                 },
                             },
-                            "high_risk_windows": {"type": "object"},
                             "latency": {"type": "object"},
                             "thresholds": {"type": "object"},
                         },
