@@ -12,7 +12,7 @@ conda create -n langchain_xm python=3.12
 conda activate langchain_xm
 ```
 
-- PostgreSQL：运行在 Docker 容器中，默认连接 `localhost:5432`（可通过 `.env` 中 `DB_HOST` / `DB_PORT` 调整）。
+- PostgreSQL：运行在 Docker 容器中，默认连接 `localhost:5432`（可通过 `.env` 中 `DB_HOST` / `DB_PORT` 调整）。服务端需已安装 pgvector 扩展包（如 `pgvector/pgvector` 镜像或对应系统包）；`python manage.py migrate` 会自动执行 `CREATE EXTENSION IF NOT EXISTS vector`，数据库账号需具备创建扩展的权限，或由 DBA 预先执行该语句。
 - Redis（开发期可选）：`dev.py` 启动时探测 Redis（`REDIS_URL`，默认值见 `app_cfg`），可用则作为 Channel Layer / 缓存 / Celery Broker；不可用自动回退进程内实现（`InMemoryChannelLayer`）并在日志中给出警告。
 
 ## 环境变量配置

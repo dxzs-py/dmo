@@ -271,7 +271,7 @@ python manage.py evaluate_rag --kb eval_redis --eval-set data/eval/rag_eval_set.
 | --- | --- |
 | Python | 3.12（conda 环境名 `langchain_xm`） |
 | Node.js | v20.19.5（版本固定在 `.nvmrc`） |
-| PostgreSQL | 5432 端口，启用 pgvector 扩展 |
+| PostgreSQL | 5432 端口，服务端安装 pgvector 扩展包；`manage.py migrate` 会自动创建 `vector` 扩展 |
 | Redis | Celery Broker / Channel Layer / 缓存（深度研究等异步功能必需） |
 
 ### 1. 后端初始化

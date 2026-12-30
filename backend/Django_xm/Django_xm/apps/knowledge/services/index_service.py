@@ -270,7 +270,7 @@ class IndexManager:
                 defaults={
                     "description": metadata.get("description", ""),
                     "store_type": metadata.get("store_type", "pgvector"),
-                    "embedding_model": metadata.get("embedding_model", ""),
+                    "embedding_model": metadata.get("embedding_model") or "",
                     "embedding_dimension": metadata.get("embedding_dimension"),
                     "num_documents": metadata.get("num_documents", 0),
                 },
@@ -375,6 +375,36 @@ class IndexManager:
 
         # 3. 默认
         return settings.vector_store_type
+
+    @staticmethod
+    def _resolve_active_embedding_model(embeddings: Embeddings | None) -> str:
+        """解析用于元数据的 embedding 模型标识。
+
+        优先取 fallback 包装器的活跃 provider id；单 provider 模式下
+        CachedEmbeddings.get_active_provider_id() 返回 None，继续向下解析
+        实际模型名（如 Ollama bge-m3），避免写到 IndexMetadata.embedding_model
+        的 NOT NULL 字段为空导致元数据写入失败。
+        """
+        seen: set[int] = set()
+        current = embeddings
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            getter = getattr(current, "get_active_provider_id", None)
+            if callable(getter):
+                active_provider_id = getter()
+                if active_provider_id:
+                    return str(active_provider_id)
+            for attr in ("model", "model_name"):
+                model_name = getattr(current, attr, None)
+                if isinstance(model_name, str) and model_name:
+                    return model_name
+            next_embeddings = getattr(current, "_embeddings", None)
+            if next_embeddings is None:
+                next_embeddings = getattr(current, "_embeddings_list", None)
+                if isinstance(next_embeddings, list) and next_embeddings:
+                    next_embeddings = next_embeddings[0]
+            current = next_embeddings
+        return settings.embedding_model or ""
 
     @staticmethod
     def _detect_embedding_dimension(embeddings: Embeddings | None) -> int | None:
@@ -530,11 +560,7 @@ class IndexManager:
                 backend.save(vector_store, str(index_path))
 
             # 保存元数据
-            active_model = (
-                embeddings.get_active_provider_id()
-                if embeddings is not None and hasattr(embeddings, "get_active_provider_id")
-                else settings.embedding_model
-            )
+            active_model = self._resolve_active_embedding_model(embeddings)
             metadata = {
                 "name": name,
                 "description": description,
@@ -563,11 +589,7 @@ class IndexManager:
                     backend.create(backup_documents, embeddings, collection_name=name)
                     logger.warning(f"索引重建失败，已恢复旧索引文档 {len(backup_documents)} 个: {name}")
                     # 恢复元数据
-                    active_model = (
-                        embeddings.get_active_provider_id()
-                        if hasattr(embeddings, "get_active_provider_id")
-                        else settings.embedding_model
-                    )
+                    active_model = self._resolve_active_embedding_model(embeddings)
                     backup_metadata = {
                         "name": name,
                         "description": description,
