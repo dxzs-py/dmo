@@ -20,7 +20,12 @@ paths:
       - basicAuth: []
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
   /api/v1/analytics/track/event/:
     post:
       operationId: analytics_track_event_create
@@ -1546,7 +1551,7 @@ paths:
           description: No response body
   /api/v1/tools/skills/:
     get:
-      operationId: tools_skills_retrieve
+      operationId: tools_skills_list
       description: Skill 集合：GET 文件系统 L1 清单 / POST 上传 ZIP 安装到用户层。
       tags:
       - tools
@@ -1571,7 +1576,7 @@ paths:
           description: No response body
   /api/v1/tools/skills/{name}/:
     get:
-      operationId: tools_skills_retrieve_2
+      operationId: tools_skills_detail
       description: Skill 单资源：GET 预览 SKILL.md 正文 / DELETE 卸载用户层技能。
       parameters:
       - in: path

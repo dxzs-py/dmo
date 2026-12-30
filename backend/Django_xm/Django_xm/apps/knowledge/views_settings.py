@@ -13,6 +13,7 @@ urls.py 直挂），前端零改动。
 import logging
 from typing import Any
 
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
@@ -147,6 +148,7 @@ class AISettingsView(APIView):
             return value, None
         return tightest, tightest
 
+    @extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         """获取全部 AI 设置"""
         # 可用 LLM provider 列表

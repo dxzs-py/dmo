@@ -440,7 +440,7 @@ class SkillView(MethodThrottleMixin, APIView):
         "POST": [SensitiveOperationRateThrottle],
     }
 
-    @extend_schema(responses={200: EmptySerializer})
+    @extend_schema(operation_id="tools_skills_list", responses={200: EmptySerializer})
     def get(self, request):
         from Django_xm.apps.tools.skills.manifest import get_discovery_result
 
@@ -488,7 +488,7 @@ class SkillDetailView(MethodThrottleMixin, APIView):
         "DELETE": [SensitiveOperationRateThrottle],
     }
 
-    @extend_schema(responses={200: EmptySerializer})
+    @extend_schema(operation_id="tools_skills_detail", responses={200: EmptySerializer})
     def get(self, request, name):
         from Django_xm.apps.tools.skills.loader import SkillLoader
 
