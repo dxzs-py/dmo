@@ -342,7 +342,11 @@ async def get_tools_for_request_async(
             except Exception:
                 logger.debug("查询用户自定义工具名失败，回退到空集合")
 
-        known_names = builtin_names | custom_names
+        # 技能披露工具为系统工具（下方自动装配），不在 selected_tools 匹配范围内，
+        # 归入 known_names，避免被误判为未匹配的 MCP 工具触发告警/无效 MCP 加载。
+        from Django_xm.apps.tools.skills import SYSTEM_SKILL_TOOL_NAMES
+
+        known_names = builtin_names | custom_names | set(SYSTEM_SKILL_TOOL_NAMES)
         mcp_selected = selected_set - known_names
         builtin_selected = selected_set & builtin_names
 

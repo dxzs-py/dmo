@@ -28,6 +28,14 @@ from Django_xm.common.risk_levels import RiskLevel
 
 logger = logging.getLogger(__name__)
 
+# 工具描述中的宿主 Shell 环境提示（按平台渲染，避免模型写出与执行环境不兼容的命令）
+_HOST_SHELL_ENV_HINT = (
+    "当前为 Windows cmd.exe，请使用 cmd 兼容语法（如 ping -n / timeout / echo），"
+    "不要使用 sleep 等 POSIX 专用命令"
+    if platform.system() == "Windows"
+    else "当前为 POSIX bash"
+)
+
 
 # ── 安全配置 ──────────────────────────────────────────────────────
 
@@ -1191,6 +1199,10 @@ class ShellExecTool(AsyncToolMixin, BaseTool):
     )
     description: str = (
         "执行 Shell 命令并返回输出结果。"
+        "运行环境：命令默认在宿主系统默认 Shell 中执行（"
+        f"{_HOST_SHELL_ENV_HINT}"
+        "；命中高危规则的命令会被强制转入 Linux Docker 沙箱（bash）执行，"
+        "Windows 专属命令（如 powershell）在沙箱内不可用）。"
         "适用场景：需要运行命令行工具（如 pandoc 只读转换、python manage.py 安全子命令等）、"
         "查看系统信息、执行自动化任务。"
         "不适用：文件读写（应使用 fs_read_file/fs_write_file）、网络搜索（应使用 web_search）。"

@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 
 SKILL_OUTPUT_MAX_CHARS = 20000
 
+# 技能披露工具名（系统工具，自动装配，不属于 MCP/用户选择工具集合）
+INVOKE_SKILL_TOOL_NAME = "invoke_skill"
+READ_SKILL_RESOURCE_TOOL_NAME = "read_skill_resource"
+SYSTEM_SKILL_TOOL_NAMES: frozenset[str] = frozenset(
+    {INVOKE_SKILL_TOOL_NAME, READ_SKILL_RESOURCE_TOOL_NAME}
+)
+
 
 def _truncate_skill_output(content: str, note: str) -> str:
     if len(content) <= SKILL_OUTPUT_MAX_CHARS:
@@ -96,7 +103,7 @@ class InvokeSkillTool(AsyncToolMixin, BaseTool):
     单一元工具入口，对齐 Claude Code 的 Skill(skill, args) 形态。
     """
 
-    name: str = "invoke_skill"
+    name: str = INVOKE_SKILL_TOOL_NAME
     description: str = (
         "激活指定技能：读取该技能 SKILL.md 中的完整操作指令。"
         "当用户请求命中可用技能清单中某技能的适用场景时调用；"
@@ -269,7 +276,7 @@ class InvokeSkillTool(AsyncToolMixin, BaseTool):
 class ReadSkillResourceTool(AsyncToolMixin, BaseTool):
     """Level 3：按需读取技能包内 references/ assets/ scripts/ 文件。"""
 
-    name: str = "read_skill_resource"
+    name: str = READ_SKILL_RESOURCE_TOOL_NAME
     description: str = (
         "读取技能包内的资源文件（references/ 说明文档、assets/ 模板资产、scripts/ 脚本源码）。"
         "先经 invoke_skill 激活技能，需要指令中引用的具体资源时调用本工具。"

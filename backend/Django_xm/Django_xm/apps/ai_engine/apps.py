@@ -1,8 +1,48 @@
+import asyncio
+import concurrent.futures
 import logging
 
 from django.apps import AppConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _query_enabled_model_limits() -> dict[str, int]:
+    """同步查询 AIModel 上下文窗口上限（新线程内独立连接，调用后及时清理）。"""
+    from django.db import close_old_connections
+
+    from Django_xm.apps.ai_engine.models import AIModel
+
+    close_old_connections()
+    try:
+        return {
+            str(name): int(limit)
+            for name, limit in AIModel.objects.filter(
+                is_enabled=True, context_window_limit__gt=0
+            ).values_list("name", "context_window_limit")
+        }
+    finally:
+        close_old_connections()
+
+
+def load_custom_model_limits() -> dict[str, int]:
+    """读取 AIModel 上下文窗口上限（兼容同步与事件循环内调用）。
+
+    TokenEstimator 的自定义表 loader 是同步回调，可能在 FastAPI 异步上下文中
+    （模型构建期）被触发；Django ORM 在运行中的事件循环里直接执行会抛
+    SynchronousOnlyOperation，故异步上下文下放入短生命周期线程查询。
+    结果由 TokenEstimator 按 60s TTL 缓存，不构成热路径开销。
+    """
+    try:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return _query_enabled_model_limits()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(_query_enabled_model_limits).result()
+    except Exception as e:
+        logger.warning(f"读取 AIModel 上下文窗口上限失败: {type(e).__name__}: {e}")
+        return {}
 
 
 def _warmup_caches(sender=None, **kwargs):
@@ -83,22 +123,7 @@ class AiEngineConfig(AppConfig):
         # admin 编辑后 ≤60s（TokenEstimator TTL）自动生效。
         from Django_xm.common.token_estimator import TokenEstimator
 
-        def _load_custom_model_limits() -> dict[str, int] | None:
-            from Django_xm.apps.ai_engine.models import AIModel
-
-            limits: dict[str, int] = {}
-            # AIModel 用 .values_list 避免异步上下文隐患；loader 在启动/TTL 刷新时
-            # 均由同步上下文调用（common 侧已隔离）
-            try:
-                for name, limit in AIModel.objects.filter(
-                    is_enabled=True, context_window_limit__gt=0
-                ).values_list("name", "context_window_limit"):
-                    limits[str(name)] = int(limit)
-            except Exception as e:
-                logger.warning(f"读取 AIModel 上下文窗口上限失败: {type(e).__name__}: {e}")
-            return limits
-
-        TokenEstimator.set_custom_limits_loader(_load_custom_model_limits)
+        TokenEstimator.set_custom_limits_loader(load_custom_model_limits)
 
         # 缓存预热由各进程入口完成（apps.ready 为 True 后执行，避免 Django
         # "Accessing the database during app initialization" RuntimeWarning）：

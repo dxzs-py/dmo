@@ -169,3 +169,30 @@ class McpToolNameConflictTests(SimpleTestCase):
         names = [t.name for t in tools]
         self.assertIn("search", names)
         self.assertIn("alpha__search", names)
+
+    def test_skill_disclosure_tools_not_treated_as_mcp(self):
+        """技能披露工具（系统工具）进入 selected_tools 时不触发 MCP 加载与未匹配告警。"""
+        from Django_xm.apps.tools import get_tools_for_request_async
+
+        with (
+            patch(
+                "Django_xm.apps.tools._load_mcp_tools_async",
+                new_callable=AsyncMock,
+                return_value=[],
+            ) as mock_mcp,
+            patch("Django_xm.apps.tools.get_all_tools", return_value=[]),
+            patch(
+                "Django_xm.apps.tools.SkillProvider.get_skill_tools",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
+            self.assertNoLogs("Django_xm.apps.tools", level="WARNING"),
+        ):
+            run_async(
+                get_tools_for_request_async(
+                    use_tools=True,
+                    selected_tools=["invoke_skill", "read_skill_resource"],
+                )
+            )
+
+        mock_mcp.assert_not_called()
