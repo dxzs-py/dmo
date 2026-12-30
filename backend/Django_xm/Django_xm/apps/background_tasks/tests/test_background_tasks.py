@@ -304,13 +304,14 @@ class AutomatedTurnTests(TestCase):
         self.assertEqual(payload["_notification_ids"], [self.note.id])
         self.assertTrue(payload["message_id"])
         messages = list(ChatMessage.objects.filter(session=self.session).order_by("id"))
-        self.assertEqual([m.role for m in messages], [MessageRole.SYSTEM, MessageRole.ASSISTANT])
-        self.assertIn("子代理完成", messages[0].content)
-        self.assertTrue(messages[1].is_streaming)
+        self.assertEqual([m.role for m in messages], [MessageRole.ASSISTANT])
+        self.assertTrue(messages[0].is_streaming)
+        self.assertEqual(messages[0].blocks[0]["type"], "divider")
+        self.assertEqual(messages[0].blocks[0]["label"], "后台任务已完成，继续执行")
         self.note.refresh_from_db()
         self.assertEqual(self.note.status, NotificationStatus.DISPATCHING)
-        self.assertEqual(len(prepared["messages"]), 2)
-        self.assertEqual(prepared["messages"][0]["message"]["role"], MessageRole.SYSTEM)
+        self.assertEqual(len(prepared["messages"]), 1)
+        self.assertEqual(prepared["messages"][0]["message"]["role"], MessageRole.ASSISTANT)
 
     def test_prepare_without_pending_returns_none(self):
         from Django_xm.apps.chat.services.automated_turn import prepare_automated_turn_sync
@@ -603,9 +604,9 @@ class SessionManagerAutomatedDispatchTests(TransactionTestCase):
             asyncio.run(manager._start_automated_chat_turn("sess-dispatch"))
         self.assertEqual(len(captured), 1)
         self.assertTrue(captured[0]["_automated_turn"])
-        self.assertEqual(publish_mock.await_count, 2)
+        self.assertEqual(publish_mock.await_count, 1)
         roles = list(ChatMessage.objects.filter(session=session).order_by("id").values_list("role", flat=True))
-        self.assertEqual(roles, [MessageRole.SYSTEM, MessageRole.ASSISTANT])
+        self.assertEqual(roles, [MessageRole.ASSISTANT])
         self.assertNotIn("sess-dispatch", manager._dispatching_sessions)
 
 

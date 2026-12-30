@@ -1,21 +1,14 @@
 """StreamStrategy — 流式模式策略
 
-封装普通 agent 模式与深度思考模式的差异点。
-两种模式共用 run_stream_loop 核心循环，差异通过策略对象注入：
+封装普通 agent 模式与深度思考模式的差异点（仅模式标识与思考源）：
+- ``enable_deep_thinking``：是否产出思考段（未开启不生成思考段）
+- ``reasoning_source``：思考事件来源标识
 
-| 差异点               | NormalStreamStrategy       | DeepThinkingStreamStrategy      |
-|---------------------|----------------------------|---------------------------------|
-| enable_deep_thinking| False                      | True                            |
-| reasoning_source    | "model_intrinsic"          | "deep_thinking"                 |
-| on_loop_start       | 空                         | 发送"正在深度思考中..."         |
-| on_loop_success     | 仅当有推理内容时发送        | 总是发送（内容或完成提示）       |
-
-handle_special_event（tool_usage_dedup/blocked）两种模式行为一致，
-放在 BaseStreamStrategy 中共享，修复深度思考模式原缺失的工具用量限制处理。
+思考段的分段/完成/折叠由 ``stream.loop`` 的统一时间线（``Timeline``）按
+模型步骤驱动，策略不再发送占位文案或重复完成事件。
 """
 
 import logging
-import time
 from collections.abc import AsyncGenerator
 
 from .context import StreamContext
@@ -30,7 +23,7 @@ class BaseStreamStrategy:
     reasoning_source: str = "model_intrinsic"
 
     async def on_loop_start(self, ctx: StreamContext, data: dict) -> AsyncGenerator[dict, None]:
-        """循环开始前的事件流（普通模式为空，深度思考模式发送初始 reasoning）"""
+        """循环开始前的事件流（思考段由统一时间线在真实模型输出时创建，无占位事件）。"""
         return
         yield  # 使函数成为 async generator
 
@@ -58,7 +51,14 @@ class BaseStreamStrategy:
             logger.warning(f"[Stream] 工具 {tool_info.get('tool_name')} 被阻断: {short_msg}")
             chunk_content = f"\n\n[系统提示] {short_msg}\n"
             ctx.current_message_content += chunk_content
-            return [{"type": "chunk", "content": chunk_content}]
+            block, _ = ctx.timeline.append_text(chunk_content)
+            return [
+                {
+                    "type": "chunk",
+                    "content": chunk_content,
+                    **({"block_id": block["id"]} if block else {}),
+                }
+            ]
 
         # reasoning 事件：跟踪模型是否产生推理内容
         if event_type == "reasoning":
@@ -69,11 +69,6 @@ class BaseStreamStrategy:
 
         return None  # 其他事件透传
 
-    async def on_loop_success(self, ctx: StreamContext, data: dict) -> AsyncGenerator[dict, None]:
-        """循环成功后的预处理事件（reasoning 完成事件）"""
-        return
-        yield  # 使函数成为 async generator
-
 
 class NormalStreamStrategy(BaseStreamStrategy):
     """普通 agent 模式策略"""
@@ -81,63 +76,9 @@ class NormalStreamStrategy(BaseStreamStrategy):
     enable_deep_thinking = False
     reasoning_source = "model_intrinsic"
 
-    async def on_loop_success(self, ctx: StreamContext, data: dict) -> AsyncGenerator[dict, None]:
-        """普通模式：仅当 _enable_deep_thinking 且有模型自带推理内容时发送 reasoning 完成事件"""
-        if (
-            ctx.accumulated_reasoning
-            and ctx.accumulated_reasoning.get("content", "").strip()
-            and data.get("_enable_deep_thinking")
-        ):
-            yield {
-                "type": "reasoning",
-                "data": {
-                    "content": ctx.accumulated_reasoning["content"].strip(),
-                    "duration": 0,
-                    "source": "model_intrinsic",
-                    "finished": True,
-                },
-            }
-
 
 class DeepThinkingStreamStrategy(BaseStreamStrategy):
     """深度思考模式策略"""
 
     enable_deep_thinking = True
     reasoning_source = "deep_thinking"
-
-    async def on_loop_start(self, ctx: StreamContext, data: dict) -> AsyncGenerator[dict, None]:
-        """深度思考模式：发送初始 reasoning 事件"""
-        ctx.has_sent_reasoning = True
-        ctx.thinking_start_time = time.time()
-        yield {
-            "type": "reasoning",
-            "data": {
-                "content": "正在深度思考中...",
-                "duration": 0,
-                "source": "deep_thinking",
-            },
-        }
-
-    async def on_loop_success(self, ctx: StreamContext, data: dict) -> AsyncGenerator[dict, None]:
-        """深度思考模式：总是发送 reasoning 完成事件（内容或完成提示）"""
-        thinking_duration = round(time.time() - ctx.thinking_start_time, 1) if ctx.thinking_start_time else 0
-        final_reasoning = (ctx.accumulated_reasoning.get("content") or "").strip()
-
-        if ctx.has_model_reasoning and final_reasoning:
-            yield {
-                "type": "reasoning",
-                "data": {
-                    "content": final_reasoning,
-                    "duration": thinking_duration,
-                    "source": "deep_thinking",
-                },
-            }
-        elif ctx.has_sent_reasoning or not ctx.has_model_reasoning:
-            yield {
-                "type": "reasoning",
-                "data": {
-                    "content": f"深度思考完成，共思考了 {thinking_duration} 秒",
-                    "duration": thinking_duration,
-                    "source": "deep_thinking",
-                },
-            }

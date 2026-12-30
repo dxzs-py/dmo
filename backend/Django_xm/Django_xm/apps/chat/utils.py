@@ -67,25 +67,6 @@ def _needs_completion(text: str) -> bool:
     return True
 
 
-def _lcp_len(a: str, b: str) -> int:
-    """
-    计算两个字符串的最长公共前缀长度
-
-    Args:
-        a: 第一个字符串
-        b: 第二个字符串
-
-    Returns:
-        int: 最长公共前缀长度
-    """
-    i = 0
-    for ca, cb in zip(a, b, strict=False):
-        if ca != cb:
-            break
-        i += 1
-    return i
-
-
 def convert_chat_history(messages: list[dict]) -> list:
     """
     将 API 的消息格式转换为 LangChain 的消息格式

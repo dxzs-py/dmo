@@ -27,15 +27,11 @@ from typing import Any
 # 本模块保留重导出契约（外部模块经此导入，__all__ 防止 F401 误删）。
 from Django_xm.apps.ai_engine.services.thinking import extract_thinking_content
 
-from .stream_chunk_processors import (
-    _sync_pending_to_stream_state,
-    process_stream_chunk,
-)
+from .stream_chunk_processors import process_stream_chunk
 
 # 重导出契约：外部模块（loop.py / fallback.py / finalizer.py 等）
 # 经本模块导入上述名字，列入 __all__ 防止 F401 误删
 __all__ = [
-    "_sync_pending_to_stream_state",
     "build_context_info",
     "extract_interrupt_ids",
     "extract_thinking_content",

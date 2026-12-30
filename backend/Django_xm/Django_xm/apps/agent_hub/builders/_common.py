@@ -260,6 +260,7 @@ async def build_dynamic_context_prompt(
         skill_instructions = _build_skill_metadata_section(tools, skill_counts)
 
         from Django_xm.apps.ai_engine.prompts.system_prompts import (
+            NO_TOOLS_GUIDANCE,
             build_tool_usage_instructions,
             format_current_time_line,
             get_system_prompt,
@@ -280,6 +281,8 @@ async def build_dynamic_context_prompt(
             )
         if tools_desc:
             static_prompt = f"{static_prompt}\n\n<tools>\n{tools_desc}\n</tools>"
+        elif not tools:
+            static_prompt = f"{static_prompt}\n\n{NO_TOOLS_GUIDANCE}"
 
         volatile_parts: list[str] = [format_current_time_line()]
         if tools and config.user_id:

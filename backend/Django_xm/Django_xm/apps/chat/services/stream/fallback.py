@@ -9,7 +9,6 @@
 
 import asyncio
 import logging
-import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -113,9 +112,12 @@ class FallbackStreamService:
         human_msg = await self._chat_service.acreate_human_message(data)
         messages.append(human_msg)
 
+        from Django_xm.common.timeline import Timeline
+
+        timeline = Timeline()
+        data["_timeline"] = timeline
         current_message_content = ""
         accumulated_reasoning: dict[str, str] = {"content": ""}
-        thinking_start_time = time.time()
 
         with TokenUsageCallbackHandler() as cb:
             from Django_xm.apps.ai_engine.services.llm_fallback import FallbackDetectionCallback
@@ -133,6 +135,7 @@ class FallbackStreamService:
                     content = getattr(chunk, "content", "")
                     if content:
                         current_message_content += content
+                        timeline.append_text(content)
                         yield {"type": "chunk", "content": content}
 
                     # 统一思考内容提取（兼容 DeepSeek/Ollama/Anthropic）
@@ -140,13 +143,18 @@ class FallbackStreamService:
                     if thinking_text:
                         prev = accumulated_reasoning.get("content", "") or ""
                         accumulated_reasoning["content"] = prev + thinking_text
-                        yield {
-                            "type": "reasoning",
-                            "data": {
-                                "content": accumulated_reasoning["content"],
-                                "duration": 0,
-                            },
-                        }
+                        block, _ = timeline.append_reasoning(thinking_text)
+                        if block is not None:
+                            yield {
+                                "type": "reasoning",
+                                "data": {
+                                    "block_id": block["id"],
+                                    "content": block.get("content") or "",
+                                    "duration": 0,
+                                    "finished": False,
+                                    "blocks": timeline.to_list(),
+                                },
+                            }
 
                     await asyncio.sleep(0.01)
             except Exception:
@@ -177,21 +185,15 @@ class FallbackStreamService:
                     # 持久化 fallback 配置失败不影响当前会话，运行时已切换
                     logger.debug("持久化模型 fallback 配置到 SystemConfig 失败")
 
-        thinking_duration = round(time.time() - thinking_start_time, 1)
-        final_reasoning = (accumulated_reasoning.get("content") or "").strip()
-        if final_reasoning:
+        closed = timeline.close_reasoning()
+        if closed:
             yield {
                 "type": "reasoning",
                 "data": {
-                    "content": final_reasoning,
-                    "duration": thinking_duration,
-                },
-            }
-        else:
-            yield {
-                "type": "reasoning",
-                "data": {
-                    "content": f"深度思考完成，共思考了 {thinking_duration} 秒",
-                    "duration": thinking_duration,
+                    "block_id": closed.get("id"),
+                    "content": closed.get("content") or "",
+                    "duration": closed.get("duration") or 0,
+                    "finished": True,
+                    "blocks": timeline.to_list(),
                 },
             }

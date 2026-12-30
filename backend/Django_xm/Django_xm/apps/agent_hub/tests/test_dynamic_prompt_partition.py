@@ -107,6 +107,16 @@ class BuildDynamicContextPromptPartitionTests(SimpleTestCase):
         self.assertIn("<tools>", static_prompt)
         self.assertIn("doc_tool", static_prompt)
 
+    def test_no_tools_prompt_guides_user_to_select_tools(self):
+        """无工具：系统提示明确禁止伪造工具调用并引导用户选择工具。"""
+        config = AgentConfig(agent_type=AgentType.BASE, model_name="gpt-4o", user_id=1, session_id="t-1")
+        with mock.patch(_DOC_PROVIDER, return_value=None):
+            static_prompt, _volatile_text = _build_result(config, prompt_mode="agent", tools=[])
+
+        self.assertIn("当前未选择工具", static_prompt)
+        self.assertIn("工具选择", static_prompt)
+        self.assertNotIn("<tools>", static_prompt)
+
 
 class AttachVolatileInjectionTests(SimpleTestCase):
     """attach_volatile_injection 装配语义（避免双注入）。"""

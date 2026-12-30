@@ -98,6 +98,7 @@ def _archive_current_version(message):
         "plan": message.plan,
         "tool_calls": message.tool_calls,
         "reasoning": message.reasoning or None,
+        "blocks": message.blocks or [],
         "suggestions": message.suggestions,
         "model": message.model or "",
         "created_at": message.created_at.isoformat() if message.created_at else "",
@@ -109,12 +110,13 @@ def _archive_current_version(message):
         current = message.current_version if message.current_version is not None else 0
         if 0 <= current < len(versions):
             versions[current] = {**versions[current], **snapshot}
-    versions.append({"content": ""})
+    versions.append({"content": "", "blocks": []})
     message.versions = versions
     message.current_version = len(versions) - 1
     message.content = ""
+    message.blocks = []
     message.is_streaming = True
-    message.save(update_fields=["versions", "current_version", "content", "is_streaming"])
+    message.save(update_fields=["versions", "current_version", "content", "blocks", "is_streaming"])
     return len(versions)
 
 

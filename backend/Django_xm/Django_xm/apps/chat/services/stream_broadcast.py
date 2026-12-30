@@ -45,11 +45,8 @@ _REASONING_FLUSH_SUBTYPES = frozenset({
 def _is_final_reasoning(data: Any) -> bool:
     """判定 reasoning 事件是否为完成态（必须绕过节流窗口精确送达）。
 
-    完成态形态（strategy.on_loop_success 产出）：
-    - NormalStreamStrategy：data.finished=True（全量终值）；
-    - DeepThinkingStreamStrategy：data.duration>0（携带实际思考秒数）。
-    进行中事件恒 duration=0 且无 finished（stream_chunk_processors /
-    DeepThinkingStreamStrategy.on_loop_start）。
+    完成态形态（统一时间线关闭思考块产出）：data.finished=True 且 duration>0；
+    进行中事件 finished=False 且 duration=0。
     """
     if not isinstance(data, dict):
         return False
@@ -199,10 +196,39 @@ async def _publish_reasoning_event(
         )
 
 
+async def flush_stream_content_snapshot(
+    session_id: str,
+    message_id: str | int | None,
+    content_state: dict[str, Any] | None = None,
+    timeline=None,
+) -> None:
+    """流结束/挂起前强制广播最终正文与时间线快照（绕过 500ms 节流窗口）。
+
+    所有浏览器（含触发浏览器）均依赖 WS 快照同步渲染；若最后一段正文/块在
+    节流窗口内到达且未被广播，触发浏览器会停留在不完整状态（另一浏览器因
+    stream_completed 后全量同步完整 → 双端不一致）。此函数保证收尾前最后一帧
+    必达；幂等（无内容且无块时不广播）。
+    """
+    if not session_id:
+        return
+    content = str((content_state or {}).get("content") or "")
+    blocks = timeline.to_list() if timeline is not None else None
+    if not content and not blocks:
+        return
+    try:
+        await publish_stream_event_content_update(content, session_id, message_id, blocks=blocks)
+    except Exception as e:
+        logger.warning(
+            f"广播最终 STREAM_CONTENT_UPDATE 失败: session_id={session_id}, "
+            f"message_id={message_id}, error={e}"
+        )
+
+
 async def publish_stream_event_content_update(
     content: str,
     session_id: str,
     message_id: int | None,
+    blocks: list[dict[str, Any]] | None = None,
 ) -> None:
     """广播正文快照 STREAM_CONTENT_UPDATE（D2/PF-02：persist_history=False）。
 
@@ -215,15 +241,16 @@ async def publish_stream_event_content_update(
     from Django_xm.common.event_schema import EventSource, EventType
     from Django_xm.common.realtime_events import publish_event
 
+    data: dict[str, Any] = {"content": content}
+    if blocks is not None:
+        data["blocks"] = blocks
     await publish_event(
         EventType.STREAM_CONTENT_UPDATE,
         {
             "source": EventSource.CHAT,
             "source_id": session_id,
             "message_id": str(message_id) if message_id else None,
-            "data": {
-                "content": content,
-            },
+            "data": data,
         },
         session_id=session_id,
         persist_history=False,
@@ -237,6 +264,7 @@ async def publish_stream_event(
     content_state: dict[str, Any] | None = None,
     subagent_contents: dict[str, dict[str, str]] | None = None,
     reasoning_state: dict[str, Any] | None = None,
+    timeline=None,
 ) -> None:
     """将执行事件同步到 WebSocket 会话频道。
 
@@ -287,7 +315,10 @@ async def publish_stream_event(
                 content_state["last_broadcast"] = now
                 try:
                     await publish_stream_event_content_update(
-                        content_state["content"], session_id, message_id
+                        content_state["content"],
+                        session_id,
+                        message_id,
+                        blocks=timeline.to_list() if timeline is not None else None,
                     )
                 except Exception as e:
                     logger.warning(
@@ -298,8 +329,11 @@ async def publish_stream_event(
 
     # ── reasoning（节流合流）──────────────────────────────
     if event_type_str == "reasoning":
+        payload_data = event.get("data", event)
+        if timeline is not None and isinstance(payload_data, dict):
+            payload_data = {**payload_data, "blocks": timeline.to_list()}
         await _publish_reasoning_event(
-            event.get("data", event), session_id, message_id, reasoning_state
+            payload_data, session_id, message_id, reasoning_state
         )
         return
 

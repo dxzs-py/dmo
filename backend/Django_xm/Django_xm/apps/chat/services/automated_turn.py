@@ -2,7 +2,8 @@
 
 对齐 Claude Code：后台子代理/命令完成后，若根会话空闲，自动追加一轮主代理回复。
 实现契约：
-- 持久化一条 role=system 的自动通知消息（供前端展示与刷新恢复）+ 一条 assistant 占位消息；
+- 不再创建 user-visible 的 system 通知消息；只创建一条 assistant 占位消息，
+  其时间线首块为弱分隔线（"后台任务已完成，继续执行"），自动续跑归属同一用户轮次；
 - 复用 ChatSession.last_run_config 恢复模型/工具/模式配置；
 - 发布 MESSAGE_ADDED 广播后由 SessionManager 启动正常 chat 执行链；
 - 通知本体由 BackgroundNotificationMiddleware 在模型调用前注入（避免 fallback 重复）。
@@ -46,6 +47,7 @@ _RUN_CONFIG_KEYS = (
 )
 
 _AUTOMATED_TRIGGER = "（系统自动通知）后台任务已完成，请根据系统通知内容向用户汇报结果或继续未完成的任务。"
+AUTOMATED_TURN_DIVIDER_LABEL = "后台任务已完成，继续执行"
 
 
 def extract_run_config(data: dict[str, Any]) -> dict[str, Any]:
@@ -78,20 +80,16 @@ def prepare_automated_turn_sync(session_id: str) -> dict[str, Any] | None:
         if not notifications:
             return None
 
-        combined_content = "\n\n---\n\n".join(n["content"] for n in notifications)
+        from Django_xm.common.timeline import Timeline
+
         owner = session.user if session.user_id else None
-        system_msg = ChatMessage(
-            session=session,
-            role=MessageRole.SYSTEM,
-            content=combined_content,
-            created_by=owner,
-            updated_by=owner,
-        )
-        system_msg.save()
+        divider_timeline = Timeline()
+        divider_timeline.add_divider(AUTOMATED_TURN_DIVIDER_LABEL)
         assistant_msg = ChatMessage(
             session=session,
             role=MessageRole.ASSISTANT,
             content="",
+            blocks=divider_timeline.to_list(),
             is_streaming=True,
             created_by=owner,
             updated_by=owner,
@@ -113,20 +111,21 @@ def prepare_automated_turn_sync(session_id: str) -> dict[str, Any] | None:
             "_notification_ids": [n["id"] for n in notifications],
         }
 
-        research_task_map = build_research_task_map([system_msg, assistant_msg])
+        research_task_map = build_research_task_map([assistant_msg])
         serialized_messages = [
             {
                 "session_id": session_id,
-                "message_id": str(msg.id),
-                "message": ChatMessageSerializer(msg, context={"research_task_map": research_task_map}).data,
+                "message_id": str(assistant_msg.id),
+                "message": ChatMessageSerializer(
+                    assistant_msg, context={"research_task_map": research_task_map}
+                ).data,
             }
-            for msg in (system_msg, assistant_msg)
         ]
 
         return {
             "notification_ids": [n["id"] for n in notifications],
             "messages": serialized_messages,
-            "message_ids": [system_msg.id, assistant_msg.id],
+            "message_ids": [assistant_msg.id],
             "start_payload": start_payload,
         }
 

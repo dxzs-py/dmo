@@ -13,6 +13,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from Django_xm.common.timeline import Timeline
+
 
 @dataclass
 class StreamContext:
@@ -32,6 +34,8 @@ class StreamContext:
     # ── 推理状态 ──
     # accumulated_reasoning 同时承载 _stream_state 共享引用
     accumulated_reasoning: dict[str, Any] = field(default_factory=lambda: {"content": "", "_stream_state": None})
+    # 统一有序工作流时间线（唯一展示真源，落库 ChatMessage.blocks）
+    timeline: Timeline = field(default_factory=Timeline)
     has_sent_reasoning: bool = False
     has_model_reasoning: bool = False
     thinking_start_time: float = 0.0

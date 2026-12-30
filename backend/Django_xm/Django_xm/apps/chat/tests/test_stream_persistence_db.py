@@ -413,7 +413,14 @@ class SaveMessageAndTouchSessionTests(unittest.TestCase):
         message_fake, _ = self._run((True, False, False, False), merged_tool_calls=merged)
 
         message_fake.save.assert_called_once_with(
-            update_fields=["content", "tool_calls", "reasoning", "subagent_contents", "updated_at"]
+            update_fields=[
+                "content",
+                "tool_calls",
+                "reasoning",
+                "subagent_contents",
+                "blocks",
+                "updated_at",
+            ]
         )
         # tool_calls 在 save 前统一赋值为合并结果
         self.assertEqual(message_fake.tool_calls, merged)
@@ -615,6 +622,7 @@ class PersistStreamResultOrchestrationTests(unittest.TestCase):
                 "content": "最终内容",
                 "content_len": len("最终内容"),
                 "tool_calls_count": 0,
+                "blocks": [],
             },
         )
 

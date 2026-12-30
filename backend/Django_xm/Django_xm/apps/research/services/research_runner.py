@@ -43,6 +43,8 @@ class ResearchResult:
     # 主 agent 累计正文（来自 adapter._main_content）：过程信息展示权威源，
     # 由 writeback 落库到 ChatMessage.content / ResearchTask.content。
     main_content: str = ""
+    # 主 agent 统一有序工作流时间线（来自 adapter._timeline）
+    blocks: list | None = None
     raw_result: dict[str, Any] | None = None
     # 业务等待挂起（spec D4，非审批）：父 Graph 等待子代理结果，退出协程待调度器唤醒。
     # 支持批量（fan-out/fan-in）：一次等待多个子代理，全部终态后一次性恢复。
@@ -199,6 +201,7 @@ async def execute_research_async(
             subagent_contents=result.get("subagent_contents"),
             tool_entries=result.get("tool_entries"),
             main_content=result.get("main_content") or "",
+            blocks=result.get("blocks") or None,
             raw_result=result,
             suspended=suspended,
             task_ids=result.get("task_ids", []) or [],

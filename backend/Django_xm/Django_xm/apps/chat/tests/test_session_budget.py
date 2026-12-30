@@ -93,7 +93,7 @@ def _run_loop(graph, guard, data: dict) -> tuple[list[dict], list[dict]]:
     fake_extractor = mock.MagicMock()
     fake_extractor.feed.return_value = []
 
-    def _fake_process_chunk(mode_data, content, **kwargs):
+    def _fake_process_chunk(mode_data, accumulated_reasoning=None, mode="agent", enable_deep_thinking=False, **kwargs):
         yield {"type": "chunk", "content": "正文片段"}
 
     async def _collect():

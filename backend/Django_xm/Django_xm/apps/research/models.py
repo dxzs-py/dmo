@@ -92,6 +92,8 @@ class ResearchTask(AuditModel):
     # 展示"过程信息"（对齐聊天模块代理模式），并作为工具卡 position 内联的
     # 权威正文（刷新后恢复）。
     content = models.TextField(blank=True, default="", verbose_name="主代理过程正文")
+    # 统一有序工作流时间线（单一真源，见 common/timeline.py），与 ChatMessage.blocks 同构
+    blocks = models.JSONField(default=list, blank=True, verbose_name="工作流时间线")
 
     class Meta:
         db_table = "research_task"

@@ -470,6 +470,19 @@ def _apply_subagent_contents_override(
     return False
 
 
+def _apply_blocks_override(assistant_msg: Any, blocks: list[dict[str, Any]] | None) -> bool:
+    """覆盖有序时间线 blocks（非空且不同才覆盖），返回是否发生变更。"""
+    if not (isinstance(blocks, list) and blocks):
+        return False
+    existing_blocks = assistant_msg.blocks
+    if not isinstance(existing_blocks, list):
+        existing_blocks = []
+    if blocks != existing_blocks:
+        assistant_msg.blocks = blocks
+        return True
+    return False
+
+
 def _save_message_and_touch_session(
     assistant_msg: Any,
     session: Any,
@@ -478,10 +491,11 @@ def _save_message_and_touch_session(
     tool_calls_changed: bool,
     reasoning_changed: bool,
     subagent_contents_changed: bool,
+    blocks_changed: bool = False,
 ) -> None:
     """按需保存消息并刷新会话 updated_at（变更检测与保存段）。
 
-    - 仅在任一字段组发生变更时保存（``update_fields`` 固定包含四个业务字段
+    - 仅在任一字段组发生变更时保存（``update_fields`` 固定包含业务字段
       与 updated_at）；``tool_calls`` 在保存前统一赋值为合并结果
     - 会话 updated_at 无条件刷新（修复 P0：ChatMessage 持久化未 touch
       session，ChatSession.updated_at=auto_now 仅在 session.save() 时更新，
@@ -497,16 +511,24 @@ def _save_message_and_touch_session(
         tool_calls_changed: 工具调用是否变更
         reasoning_changed: reasoning 是否变更
         subagent_contents_changed: subagent_contents 是否变更
+        blocks_changed: 工作流时间线是否变更
     """
     # 延迟导入避免循环依赖
     from django.utils import timezone
 
     from Django_xm.apps.chat.models import ChatSession
 
-    if content_changed or tool_calls_changed or reasoning_changed or subagent_contents_changed:
+    if content_changed or tool_calls_changed or reasoning_changed or subagent_contents_changed or blocks_changed:
         assistant_msg.tool_calls = merged_tool_calls
         assistant_msg.save(
-            update_fields=["content", "tool_calls", "reasoning", "subagent_contents", "updated_at"]
+            update_fields=[
+                "content",
+                "tool_calls",
+                "reasoning",
+                "subagent_contents",
+                "blocks",
+                "updated_at",
+            ]
         )
 
     ChatSession.objects.filter(pk=session.pk).update(updated_at=timezone.now())
@@ -519,6 +541,7 @@ def _persist_to_db_sync(
     new_tool_calls: list[dict[str, Any]],
     reasoning: dict[str, Any] | None = None,
     subagent_contents: dict[str, dict[str, Any]] | None = None,
+    blocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """同步执行所有 DB 操作（供 ``persist_stream_result`` 通过 ``sync_to_async`` 调用）。
 
@@ -562,6 +585,7 @@ def _persist_to_db_sync(
         merged_tool_calls, tool_calls_changed = _merge_message_tool_calls(assistant_msg, new_tool_calls)
         reasoning_changed = _apply_reasoning_override(assistant_msg, reasoning)
         subagent_contents_changed = _apply_subagent_contents_override(assistant_msg, subagent_contents)
+        blocks_changed = _apply_blocks_override(assistant_msg, blocks)
 
         _save_message_and_touch_session(
             assistant_msg,
@@ -571,6 +595,7 @@ def _persist_to_db_sync(
             tool_calls_changed,
             reasoning_changed,
             subagent_contents_changed,
+            blocks_changed,
         )
 
         return {
@@ -581,6 +606,7 @@ def _persist_to_db_sync(
             "content_changed": content_changed,
             "tool_calls_changed": tool_calls_changed,
             "reasoning_changed": reasoning_changed,
+            "blocks": getattr(assistant_msg, "blocks", None) or [],
         }
 
 
@@ -627,6 +653,7 @@ async def _execute_db_persist(
     new_tool_calls: list[dict[str, Any]],
     reasoning: dict[str, Any] | None,
     subagent_contents: dict[str, dict[str, Any]] | None,
+    blocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """经 sync_to_async 执行 DB 持久化（DB 执行阶段）。
 
@@ -649,7 +676,7 @@ async def _execute_db_persist(
     from asgiref.sync import sync_to_async
 
     return await sync_to_async(_persist_to_db_sync, thread_sensitive=True)(
-        session_id, message_id, content, new_tool_calls, reasoning, subagent_contents
+        session_id, message_id, content, new_tool_calls, reasoning, subagent_contents, blocks
     )
 
 
@@ -685,6 +712,7 @@ async def _broadcast_message_updated(session_id: str, result: dict[str, Any]) ->
                 "content": result.get("content", ""),
                 "content_len": result["content_len"],
                 "tool_calls_count": result["tool_calls_count"],
+                "blocks": result.get("blocks", []),
             },
             session_id=session_id,
         )
@@ -702,6 +730,7 @@ async def persist_stream_result(
     message_id: str | None = None,
     reasoning: dict[str, Any] | None = None,
     subagent_contents: dict[str, dict[str, Any]] | None = None,
+    blocks: list[dict[str, Any]] | None = None,
 ) -> str | None:
     """流结束时持久化 AI 回复内容与工具调用到 ``ChatMessage``。
 
@@ -744,7 +773,7 @@ async def persist_stream_result(
 
     try:
         result = await _execute_db_persist(
-            session_id, message_id, content, new_tool_calls, reasoning, subagent_contents
+            session_id, message_id, content, new_tool_calls, reasoning, subagent_contents, blocks
         )
 
         if result is None:
@@ -794,6 +823,7 @@ async def persist_chat_tool_calls(
         if ctx is not None and ctx.current_message_content:
             final_content = ctx.current_message_content
 
+        blocks = ctx.timeline.to_list() if ctx is not None else None
         await persist_stream_result(
             session_id=session_id,
             user_id=None,
@@ -801,6 +831,7 @@ async def persist_chat_tool_calls(
             tool_entries=data.get("_tool_entries") or None,
             message_id=str(message_id),
             subagent_contents=data.get("_subagent_contents") or None,
+            blocks=blocks or None,
         )
         return True
     except Exception:
@@ -875,9 +906,10 @@ def _revert_regenerate_archive_sync(session_id: str, message_id: str) -> tuple[A
         "plan": dict,
         "tool_calls": list,
         "reasoning": dict,
+        "blocks": list,
         "suggestions": list,
     }
-    for field in ("sources", "plan", "tool_calls", "reasoning", "suggestions", "model"):
+    for field in ("sources", "plan", "tool_calls", "reasoning", "blocks", "suggestions", "model"):
         if field in snapshot:
             value = snapshot.get(field)
             if value is None and field in _field_null_defaults:

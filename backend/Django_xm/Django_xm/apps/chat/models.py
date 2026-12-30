@@ -77,6 +77,9 @@ class ChatMessage(AuditModel):
     tool_calls = models.JSONField(default=list, blank=True, verbose_name="工具调用")
     approval = models.JSONField(default=dict, blank=True, verbose_name="审批数据")
     reasoning = models.JSONField(default=dict, blank=True, verbose_name="推理")
+    # 统一有序工作流时间线（单一真源）：按真实顺序记录思考段/正文段/工具调用/分隔线，
+    # 见 common/timeline.py。content 仍为所有正文段的拼接（供复制/上下文/版本）。
+    blocks = models.JSONField(default=list, blank=True, verbose_name="工作流时间线")
     # 子代理图层正文/中间思考（spec MODIFIED：按 subagent_thread_id 键累计）：
     #   key = subagent_thread_id（子代理路由标识符）
     #   value = {"content": str, "reasoning_content": str}

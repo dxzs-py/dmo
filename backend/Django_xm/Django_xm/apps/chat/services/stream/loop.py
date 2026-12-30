@@ -28,7 +28,6 @@ from Django_xm.apps.chat.services.stream_helpers import (
     extract_interrupt_ids,
     process_stream_chunk,
 )
-from Django_xm.apps.chat.utils import _lcp_len
 from Django_xm.apps.tools.base import is_approval_interrupt, is_background_wait_interrupt
 from Django_xm.apps.tools.tool_event_extractor import ToolEventExtractor
 from Django_xm.common.event_schema import EventSource, EventType
@@ -260,6 +259,28 @@ async def run_stream_loop(
     # 主代理 position 采集依据：content_state["content"]（已输出正文长度，
     # 与收敛前 stream_broadcast 的 position 语义一致）；缺失时回退 ctx 累积正文。
     content_state = data.get("_content_state_ref")
+    # 暴露统一时间线给广播桥（stream_content_update / stream_reasoning 附带 blocks 快照）
+    data["_timeline"] = ctx.timeline
+
+    def _reasoning_finished_event(block: dict | None, source: str) -> list[dict]:
+        """构造思考块完成事件（关闭进行中的思考段时产出）。"""
+        if not block:
+            return []
+        return [
+            {
+                "type": "reasoning",
+                "data": {
+                    "block_id": block.get("id"),
+                    "content": block.get("content") or "",
+                    "duration": block.get("duration") or 0,
+                    "source": source,
+                    "finished": True,
+                },
+            }
+        ]
+
+    def _close_reasoning(source: str) -> list[dict]:
+        return _reasoning_finished_event(ctx.timeline.close_reasoning(), source)
 
     # ── COST-01：会话级 Token 硬预算守卫 ──
     # 预算未配置（session_token_budget<=0）或无 session_id 时自动不启用。
@@ -339,7 +360,14 @@ async def run_stream_loop(
     async def _budget_stop_events(control) -> AsyncGenerator[dict, None]:
         """预算超限时产出收尾事件并置位终止信号（未超限不产出任何事件）。"""
         if await _check_session_budget() is not None:
-            yield {"type": "chunk", "content": _BUDGET_EXCEEDED_NOTICE}
+            for done_event in _close_reasoning(strategy.reasoning_source):
+                yield done_event
+            block, _ = ctx.timeline.append_text(_BUDGET_EXCEEDED_NOTICE)
+            yield {
+                "type": "chunk",
+                "content": _BUDGET_EXCEEDED_NOTICE,
+                **({"block_id": block["id"]} if block else {}),
+            }
             control.should_break = True
 
     # messages 模式 chunk 处理器（公共循环注入）
@@ -386,6 +414,10 @@ async def run_stream_loop(
                             yield replacement_event
                 if skip_publish:
                     continue
+                # 统一时间线：工具调用落地 → 关闭当前思考段并插入工具块（真实发生顺序）
+                for done_event in _close_reasoning(strategy.reasoning_source):
+                    yield done_event
+                ctx.timeline.add_tool(tool_call_id)
 
             # 统一发布编排：register → bind_position → transition_async → 聚合条目
             # 知识库工具结果摘要：在发布入口统一截断，同时作用于 WS 事件 payload 与
@@ -404,27 +436,61 @@ async def run_stream_loop(
                 position=_main_position(),
             )
 
-        # 3. 正文流式 / 思考内容（已瘦身，不含工具事件）
+        # 3. 思考 / 正文增量 → 写入统一时间线后产出事件（不含工具事件）
         try:
             for event in process_stream_chunk(
                 mode_data,
-                ctx.current_message_content,
-                lcp_func=_lcp_len,
                 accumulated_reasoning=ctx.accumulated_reasoning,
                 mode=data.get("mode", "agent"),
                 enable_deep_thinking=strategy.enable_deep_thinking,
             ):
-                # chunk 事件：累积内容
-                if event.get("type") == "chunk":
-                    ctx.current_message_content += event.get("content", "")
+                event_type = event.get("type")
+                if event_type == "reasoning_delta":
+                    delta = (event.get("data") or {}).get("content") or ""
+                    block, _ = ctx.timeline.append_reasoning(delta)
+                    if block is None:
+                        continue
+                    reasoning_event = {
+                        "type": "reasoning",
+                        "data": {
+                            "block_id": block["id"],
+                            "content": block.get("content") or "",
+                            "duration": 0,
+                            "source": strategy.reasoning_source,
+                            "finished": False,
+                        },
+                    }
+                    replacement = strategy.handle_special_event(reasoning_event, ctx)
+                    if replacement is not None:
+                        for replacement_event in replacement:
+                            yield replacement_event
+                        continue
+                    yield reasoning_event
+                    continue
 
-                # 策略钩子：处理 reasoning 等特殊事件
+                if event_type == "chunk":
+                    # 思考段在正文开始时结束（按模型步骤分段）
+                    for done_event in _close_reasoning(strategy.reasoning_source):
+                        yield done_event
+                    delta = event.get("content", "")
+                    ctx.current_message_content += delta
+                    block, _ = ctx.timeline.append_text(delta)
+                    chunk_event = dict(event)
+                    if block is not None:
+                        chunk_event["block_id"] = block.get("id")
+                    replacement = strategy.handle_special_event(chunk_event, ctx)
+                    if replacement is not None:
+                        for replacement_event in replacement:
+                            yield replacement_event
+                        continue
+                    yield chunk_event
+                    continue
+
                 replacement = strategy.handle_special_event(event, ctx)
                 if replacement is not None:
                     for replacement_event in replacement:
                         yield replacement_event
                     continue
-
                 yield event
         except Exception as chunk_err:
             logger.warning(f"处理流式 chunk 失败: {chunk_err}")

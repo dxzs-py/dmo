@@ -6,7 +6,7 @@
 2. tool_usage 统计（统一容器 data["_tool_entries"]）
 3. 审批中断收尾（调用 finalize_interrupt）
 4. 深度思考兜底（content 为空时用 reasoning）
-5. strategy.on_loop_success（reasoning 完成事件）
+5. 关闭仍进行中的思考段（reasoning 完成事件）
 6. _finalize_stream_response（补发 + 补全检查 + 建议生成）
 
 修复的 bug：
@@ -99,39 +99,21 @@ async def finalize_stream(
             yield event
         return  # 审批中断时跳过后续 finalize
 
-    # 5. Agent 模式：刷新缓冲的 _pending_content（最终回答）
-    # 在流式传输中，AIMessage 的 content 先于 tool_calls 到达，
-    # 所以 content 被缓冲（_pending_content）而非立即发送。
-    # 当流结束时，缓冲区中的 content 就是最终回答（无 tool_calls 的最后一条 AIMessage）
-    pending = ctx.accumulated_reasoning.get("_pending_content", "") if ctx.accumulated_reasoning else ""
-    if pending and data.get("mode") == "agent":
-        logger.debug(f"Agent 模式: 刷新缓冲的最终回答内容 ({len(pending)} 字符)")
-        yield {"type": "chunk", "content": pending}
-        ctx.current_message_content += pending
-        ctx.accumulated_reasoning["_pending_content"] = ""
-        # 同步清除 stream_state，避免 generate() finally 重复刷新
-        from Django_xm.apps.chat.services.stream_helpers import _sync_pending_to_stream_state
+    # 5. 关闭仍进行中的思考块（产出完成态 reasoning 事件：finished=True + 用时）
+    closed_reasoning = ctx.timeline.close_reasoning()
+    if closed_reasoning:
+        yield {
+            "type": "reasoning",
+            "data": {
+                "block_id": closed_reasoning.get("id"),
+                "content": closed_reasoning.get("content") or "",
+                "duration": closed_reasoning.get("duration") or 0,
+                "source": strategy.reasoning_source,
+                "finished": True,
+            },
+        }
 
-        _sync_pending_to_stream_state(ctx.accumulated_reasoning)
-
-    # 6. 深度思考兜底：content 为空时用推理内容作为主内容（仅深度思考模式）
-    if (
-        strategy.enable_deep_thinking
-        and not ctx.current_message_content.strip()
-        and not ctx.interrupt_info
-        and ctx.accumulated_reasoning
-        and ctx.accumulated_reasoning.get("content", "").strip()
-    ):
-        reasoning_text = ctx.accumulated_reasoning["content"].strip()
-        logger.info(f"深度思考兜底: content 为空，将推理内容 ({len(reasoning_text)} 字符) 作为主内容发送")
-        yield {"type": "chunk", "content": reasoning_text}
-        ctx.current_message_content = reasoning_text
-
-    # 7. strategy.on_loop_success（reasoning 完成事件）
-    async for event in strategy.on_loop_success(ctx, data):
-        yield event
-
-    # 8. _finalize_stream_response（补发 + 补全检查 + 建议生成）
+    # 6. _finalize_stream_response（补发 + 补全检查 + 建议生成）
     async for event in _finalize_stream_response(
         ctx,
         data,
@@ -159,7 +141,7 @@ async def _finalize_stream_response(
             final_ai_message = msg
             break
 
-    # 补发 final_ai_message 中未流式发送的剩余内容
+    # 补发 final_ai_message 中未流式发送的剩余内容（写入统一时间线正文段）
     if final_ai_message and final_ai_message.content:
         final_content = final_ai_message.content
         if not isinstance(final_content, str):
@@ -167,7 +149,12 @@ async def _finalize_stream_response(
         if len(final_content) > len(ctx.current_message_content):
             remaining_content = final_content[len(ctx.current_message_content) :]
             if remaining_content:
-                yield {"type": "chunk", "content": remaining_content}
+                block, _ = ctx.timeline.append_text(remaining_content)
+                yield {
+                    "type": "chunk",
+                    "content": remaining_content,
+                    **({"block_id": block["id"]} if block else {}),
+                }
                 ctx.current_message_content = final_content
 
     # AI 回复过短时，用工具结果补发（元数据驱动）
@@ -191,7 +178,13 @@ async def _finalize_stream_response(
                 if isinstance(result, list):
                     result = str(result)
                 if isinstance(result, str) and result not in ctx.current_message_content:
-                    yield {"type": "chunk", "content": result}
+                    block, _ = ctx.timeline.append_text(result)
+                    ctx.current_message_content += result
+                    yield {
+                        "type": "chunk",
+                        "content": result,
+                        **({"block_id": block["id"]} if block else {}),
+                    }
                     break
 
     # 补全检查（Agent 模式跳过：Agent 已生成完整回答）
@@ -207,8 +200,13 @@ async def _finalize_stream_response(
             completion = await model.ainvoke([{"role": "user", "content": prompt}])
             extra = getattr(completion, "content", "")
             if extra:
-                yield {"type": "chunk", "content": extra}
+                block, _ = ctx.timeline.append_text(extra)
                 ctx.current_message_content += extra
+                yield {
+                    "type": "chunk",
+                    "content": extra,
+                    **({"block_id": block["id"]} if block else {}),
+                }
         except Exception:
             # 补充回复失败不影响主流程，已有不完整回复
             logger.debug("生成补充回复失败")

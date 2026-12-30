@@ -199,4 +199,8 @@ def merge_subagent_content(
         entry["content"] = (entry.get("content") or "") + content
     if reasoning_content:
         entry["reasoning_content"] = (entry.get("reasoning_content") or "") + reasoning_content
+    # 统一有序工作流：每轮子代理模型输出（思考 + 正文）追加为时间线块
+    from Django_xm.common.timeline import append_step_blocks
+
+    append_step_blocks(entry, reasoning_content or "", content or "")
     return False

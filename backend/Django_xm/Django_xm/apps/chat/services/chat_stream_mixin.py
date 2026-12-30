@@ -266,11 +266,14 @@ class AgentStreamMixin:
         """创建 StreamContext（流式可变状态封装）并注入会话定位字段。"""
         ctx = StreamContext()
         ctx.init_stream_state(data.get("_stream_state"))
-        # 业务等待恢复模式：以挂起前已持久化的 content 作为 ctx 累积基线，
-        # 使恢复轮最终 content = 基线 + 新段（与 content_state 基线一致），
-        # 最终落库与建议生成均基于完整累积正文。
+        # 业务等待恢复模式：以挂起前已持久化的 content / blocks 作为基线，
+        # 使恢复轮在时间线末尾继续追加（新段不覆盖历史段）。
         if data.get("resume_content"):
             ctx.current_message_content = data["resume_content"]
+        if data.get("resume_blocks"):
+            from Django_xm.common.timeline import Timeline
+
+            ctx.timeline = Timeline(data["resume_blocks"])
         # P25修复：注入 session_id / message_id，供 _handle_updates_chunk
         # 创建 Approval DB 记录时使用
         ctx.session_id = data.get("session_id", "")
@@ -508,8 +511,7 @@ class AgentStreamMixin:
 
         # finalize 阶段：循环后统一处理（由 stream 子包统一实现）
         # 包括：update_usage / LLM fallback 检测 / tool_usage 统计 /
-        #       审批中断收尾 / _pending_content 刷新 / 深度思考兜底 /
-        #       reasoning 完成事件 / 补发 + 补全检查 + 建议生成
+        #       审批中断收尾 / 思考段收尾 / 补发 + 补全检查 + 建议生成
         async for event in finalize_stream(
             plan.ctx,
             data,

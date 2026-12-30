@@ -196,9 +196,62 @@ class SubagentStreamMixin:
                 f"tc_id={tool_call_id}, err={_e}"
             )
             return
+        # 统一有序工作流：子代理工具调用插入其时间线（按 tool_call_id 幂等），
+        # 并推送最新快照（包含 blocks），保证子代理卡片实时按真实顺序展示工具卡。
+        from Django_xm.common.timeline import add_tool_block
+
+        if subagent_thread_id:
+            entry = state.contents.get(subagent_thread_id)
+            if isinstance(entry, dict) and add_tool_block(entry, tool_call_id):
+                await self._publish_subagent_snapshot_now(
+                    data,
+                    state,
+                    subagent_thread_id,
+                    entry,
+                    kwargs.get("agent_name") or "",
+                    depth,
+                )
         # 实时落库：子代理工具条目含图层字段（subagent_thread_id 等），
         # 挂起/恢复轮需从 DB 读到基线，否则刷新后归集失败（乱序根源）。
         await self._flush_subagent_snapshot(data, state)
+
+    async def _publish_subagent_snapshot_now(
+        self,
+        data: dict[str, Any],
+        state: _SubagentStreamState,
+        subagent_thread_id: str,
+        entry: dict[str, Any],
+        agent_name: str,
+        depth: int,
+    ) -> None:
+        """立即推送子代理全量快照（工具事件触发，携带最新 blocks）。"""
+        from Django_xm.common.event_schema import EventSource, EventType
+        from Django_xm.common.realtime_events import publish_event
+
+        snapshot = {
+            "content": entry.get("content") or "",
+            "reasoning_content": entry.get("reasoning_content") or "",
+            "blocks": list(entry.get("blocks") or []),
+            "agent_name": agent_name or entry.get("agent_name") or "",
+            "depth": entry.get("depth", depth),
+        }
+        try:
+            await publish_event(
+                EventType.STREAM_SUBAGENT_CONTENT,
+                {
+                    "source": EventSource.CHAT,
+                    "source_id": state.session_id,
+                    "message_id": state.message_id or None,
+                    "data": snapshot,
+                },
+                session_id=state.session_id,
+                subagent_thread_id=subagent_thread_id or None,
+                persist_history=False,
+            )
+        except Exception as _e:
+            logger.warning(
+                f"[ChatExec] 推送子代理工具快照失败: subagent={subagent_thread_id}, err={_e}"
+            )
 
     async def _handle_subagent_content(
         self,
@@ -247,6 +300,7 @@ class SubagentStreamMixin:
         _snapshot = {
             "content": _entry.get("content") or "",
             "reasoning_content": _entry.get("reasoning_content") or "",
+            "blocks": list(_entry.get("blocks") or []),
             "agent_name": agent_name or "",
             "depth": depth,
         }

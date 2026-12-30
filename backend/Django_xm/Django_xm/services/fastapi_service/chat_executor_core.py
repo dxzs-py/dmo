@@ -19,7 +19,10 @@ import logging
 
 from asgiref.sync import sync_to_async
 
-from Django_xm.apps.chat.services.stream_broadcast import publish_stream_event
+from Django_xm.apps.chat.services.stream_broadcast import (
+    flush_stream_content_snapshot,
+    publish_stream_event,
+)
 from Django_xm.apps.chat.services.stream_persistence import persist_chat_tool_calls
 
 logger = logging.getLogger(__name__)
@@ -113,6 +116,7 @@ async def run_chat_session(executor, params: dict) -> None:
                 content_state=content_state,
                 subagent_contents=data.get("_subagent_contents") or None,
                 reasoning_state=reasoning_state,
+                timeline=data.get("_timeline"),
             )
         except Exception as e:
             logger.warning(f"[ChatExec] 广播事件失败: {e}")
@@ -127,6 +131,9 @@ async def run_chat_session(executor, params: dict) -> None:
         if executor.check_stop_requested():
             raise asyncio.CancelledError("用户停止生成")
         await persist_chat_tool_calls(data, content_state, session_id, message_id)
+        await flush_stream_content_snapshot(
+            session_id, message_id, content_state, data.get("_timeline")
+        )
         return await _wait_for_chat_batch_decision(executor, session_id, graph_interrupt_id)
 
     stopped = False
@@ -150,6 +157,9 @@ async def run_chat_session(executor, params: dict) -> None:
             # 挂起前先落库已执行工具结果（与审批挂起 _interrupt_handler 一致），
             # 保证挂起期间刷新/后开浏览器子代理工具卡与正文完整可见。
             await persist_chat_tool_calls(data, content_state, session_id, message_id)
+            await flush_stream_content_snapshot(
+                session_id, message_id, content_state, data.get("_timeline")
+            )
             await executor._handle_chat_wait_suspend(wait_suspend)
             return
     except asyncio.CancelledError:
@@ -301,6 +311,12 @@ async def _finalize_chat_session(
             "code": "PERSIST_FAILED",
             "message": "回复已生成，但内容保存失败，刷新页面后本次回复可能丢失",
         }
+
+    # 收尾前强制广播最终正文与时间线快照：所有浏览器（含触发浏览器）依赖 WS
+    # 快照渲染，节流窗口内最后一段正文/块若不补发会造成各浏览器展示不一致。
+    await flush_stream_content_snapshot(
+        session_id, message_id, content_state, data.get("_timeline")
+    )
 
     # 广播 stream_completed（触发/非触发浏览器统一最终化）；
     # 用户停止时携带 stopped/incomplete 标记（Task 9），前端据此标记对应状态；

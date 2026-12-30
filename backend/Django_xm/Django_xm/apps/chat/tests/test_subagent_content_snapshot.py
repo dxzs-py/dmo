@@ -288,7 +288,10 @@ class TestChatSubagentContentThrottle(SimpleTestCase):
                     subagent_thread_id="sa1", depth=1, parameters={},
                 )
             )
-        self.assertEqual(recorder.order, ["subagent_content", "subagent_content", "tool_lifecycle"])
+        self.assertEqual(
+            recorder.order,
+            ["subagent_content", "subagent_content", "tool_lifecycle", "subagent_content"],
+        )
         flushed = recorder.publish_calls[-1][1]
         self.assertEqual(flushed["data"]["content"], "挂起前正文挂起前正文尾段")
 

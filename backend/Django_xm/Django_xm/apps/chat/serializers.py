@@ -237,6 +237,8 @@ class ChatMessageSerializer(serializers.ModelSerializer):
     research_task_deleted = serializers.SerializerMethodField(method_name='get_research_task_deleted')
     session_id = serializers.PrimaryKeyRelatedField(source='session', read_only=True)
     tool_calls = serializers.JSONField(read_only=True)
+    # 统一有序工作流时间线（单一真源）
+    blocks = serializers.JSONField(read_only=True)
     # 子代理图层正文/思考（Agent 图层嵌套规范 Task 1.5，刷新后恢复子代理图层依据）
     subagent_contents = serializers.JSONField(read_only=True)
     background_tasks = serializers.JSONField(read_only=True)
@@ -259,6 +261,7 @@ class ChatMessageSerializer(serializers.ModelSerializer):
             "tool_calls",
             "approval",
             "reasoning",
+            "blocks",
             "subagent_contents",
             "background_tasks",
             "suggestions",

@@ -298,6 +298,7 @@ class DeepResearchStatusView(APIView):
             "tool_calls": task.tool_calls or [],
             "subagent_contents": task.subagent_contents or {},
             "content": task.content or "",
+            "blocks": task.blocks or [],
         }
 
         if task.status == "completed" and task.final_report:
