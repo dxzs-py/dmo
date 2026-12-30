@@ -183,8 +183,10 @@ class InvokeSkillTool(AsyncToolMixin, BaseTool):
         导致重复 spawn）。子代理内部的高危工具审批仍走既有 ApprovalMiddleware，
         由用户在子代理卡片上确认；等待期间不阻塞事件循环（asyncio.sleep）。
         """
-        from Django_xm.apps.agent_hub import AgentConfig, AgentType
-        from Django_xm.apps.ai_engine.subagent_runtime import get_subagent_runtime
+        from Django_xm.apps.ai_engine.subagent_runtime import (
+            build_default_agent_config,
+            get_subagent_runtime,
+        )
         from Django_xm.apps.tools import get_tools_for_request_async
 
         body = self._render_body(skill, args)
@@ -213,8 +215,7 @@ class InvokeSkillTool(AsyncToolMixin, BaseTool):
         else:
             forked_tools = main_tools
 
-        agent_config = AgentConfig(
-            agent_type=AgentType.BASE,
+        agent_config = build_default_agent_config(
             name=f"skill-fork-{skill}",
             system_prompt=body,
             tools=forked_tools,
@@ -252,8 +253,8 @@ class InvokeSkillTool(AsyncToolMixin, BaseTool):
         """同步等待 fork 子代理终态（轮询 DB，不阻塞事件循环，不触发 interrupt）。"""
         import asyncio
 
-        from Django_xm.apps.agent_hub.subagent_tools.wait import get_wait_timeout_seconds
         from Django_xm.apps.ai_engine.models import SubAgentStatus
+        from Django_xm.common.agent_limits import get_wait_timeout_seconds
 
         deadline = asyncio.get_running_loop().time() + get_wait_timeout_seconds()
         poll_seconds = 0.5

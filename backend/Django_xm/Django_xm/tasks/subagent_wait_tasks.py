@@ -26,9 +26,9 @@ import logging
 from celery import shared_task
 from django.utils import timezone
 
-from Django_xm.apps.agent_hub.subagent_tools.wait import DEFAULT_WAIT_TIMEOUT_SECONDS
 from Django_xm.apps.ai_engine.models import SubAgentInstance, SubAgentStatus
 from Django_xm.apps.background_tasks.services.waits import BACKGROUND_WAIT_TIMEOUT_FLAG
+from Django_xm.common.agent_limits import DEFAULT_WAIT_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 

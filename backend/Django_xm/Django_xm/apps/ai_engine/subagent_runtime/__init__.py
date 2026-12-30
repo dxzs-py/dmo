@@ -4,6 +4,7 @@
 """
 
 from Django_xm.apps.ai_engine.subagent_runtime.adapters.langgraph_adapter import (
+    build_default_agent_config,
     set_default_config_factory,
     set_default_graph_factory,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "SubAgentLifecycleManager",
     "SubAgentRuntime",
     "SubAgentSpec",
+    "build_default_agent_config",
     "get_lifecycle_manager",
     "get_subagent_runtime",
     "get_subagent_spec",

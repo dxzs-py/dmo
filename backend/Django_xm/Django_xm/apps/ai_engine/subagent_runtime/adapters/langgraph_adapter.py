@@ -63,6 +63,17 @@ def set_default_config_factory(factory):
     _default_config_factory = factory
 
 
+def build_default_agent_config(**kwargs: Any) -> Any:
+    """经注册工厂构建 AgentConfig（依赖倒置：ai_engine/tools 不直接 import agent_hub）。"""
+    factory = _default_config_factory
+    if factory is None:
+        raise RuntimeError(
+            "子代理 AgentConfig 工厂未注册：需在 agent_hub AppConfig.ready() 中调用 "
+            "set_default_config_factory 注册"
+        )
+    return factory(**kwargs)
+
+
 class LangGraphAdapter(BaseRuntimeAdapter):
     """对接 LangGraph CompiledStateGraph（BASE agent 工具链 + DeepAgents 独立 graph）。"""
 

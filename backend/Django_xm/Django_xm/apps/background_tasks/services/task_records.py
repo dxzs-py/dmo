@@ -82,9 +82,12 @@ def persist_task_to_message(task: BackgroundToolTask) -> None:
     except (TypeError, ValueError):
         return
     try:
+        from django.apps import apps
         from django.db import transaction
 
-        from Django_xm.apps.chat.models import ChatMessage
+        # 经 app registry 取模型，避免 background_tasks 静态依赖 chat.models
+        # （importlinter：research → tools.shell → background_tasks → chat 间接越层）。
+        ChatMessage = apps.get_model("chat", "ChatMessage")
 
         with transaction.atomic():
             msg = ChatMessage.objects.select_for_update().filter(id=msg_id).first()

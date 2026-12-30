@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field
 
 from Django_xm.apps.context_manager.services.context_summary import extract_json_summary
 from Django_xm.apps.tools.errors import TOOL_VERSION
+from Django_xm.common.agent_limits import get_wait_timeout_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +47,10 @@ logger = logging.getLogger(__name__)
 WAIT_FOR_SUBAGENT_TOOL_NAME = "wait_for_subagent"
 
 # 兜底默认值（与 settings/base.py 显式装配同值，双层兜底，同 concurrency.py 模式）。
-# DEFAULT_WAIT_TIMEOUT_SECONDS 对齐 SessionExecutor 挂起 watchdog 7200s；
+# DEFAULT_WAIT_TIMEOUT_SECONDS 对齐 SessionExecutor 挂起 watchdog 7200s，
+# 定义与读取函数下沉 common.agent_limits 供 skills 工具复用（避免 tools→agent_hub 越层）；
 # DEFAULT_RESULT_MAX_CHARS 对齐 result_preview 提取上限（langgraph_adapter 截 5000）；
 # DEFAULT_TOTAL_BUDGET_CHARS 换算依据见 settings/base.py 注释（128k ctx × 25%）。
-DEFAULT_WAIT_TIMEOUT_SECONDS = 7200
 DEFAULT_RESULT_MAX_CHARS = 5000
 DEFAULT_TOTAL_BUDGET_CHARS = 48000
 
@@ -73,11 +74,6 @@ def _get_positive_int_setting(name: str, default: int) -> int:
         logger.warning(f"[wait_for_subagent] settings.{name}={value} 非法（<1），回退默认值 {default}")
         return default
     return value
-
-
-def get_wait_timeout_seconds() -> int:
-    """读取 wait_for_subagent 显式超时（settings.AGENT_SUBAGENT_WAIT_TIMEOUT）。"""
-    return _get_positive_int_setting("AGENT_SUBAGENT_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT_SECONDS)
 
 
 def get_result_max_chars() -> int:
