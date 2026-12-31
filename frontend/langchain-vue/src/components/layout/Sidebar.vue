@@ -12,11 +12,12 @@ import {
   Search,
   DataAnalysis,
   FolderOpened,
-  Files
+  Files,
+  EditPen
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { confirmDelete } from '../../utils/dialog'
-import { computed, ref } from 'vue'
+import { computed, ref, nextTick } from 'vue'
 import { logger } from '../../utils/logger'
 
 const props = defineProps({
@@ -48,6 +49,9 @@ const sessionStore = useSessionStore()
 
 const showSearch = ref(false)
 const searchQuery = ref('')
+const sidebarEl = ref(null)
+const editingSessionId = ref(null)
+const editingTitle = ref('')
 
 // 默认导航菜单项
 const defaultMenuItems = [
@@ -79,6 +83,48 @@ const handleSessionClick = async (sessionId) => {
   await sessionStore.switchSession(sessionId)
   if (route.path !== '/chat') {
     router.push('/chat')
+  }
+}
+
+const handleStartRename = async (session) => {
+  editingSessionId.value = session.id
+  editingTitle.value = session.title || ''
+  await nextTick()
+  const input = sidebarEl.value?.querySelector('.session-rename-input')
+  input?.focus()
+  input?.select()
+}
+
+const handleCancelRename = () => {
+  editingSessionId.value = null
+  editingTitle.value = ''
+}
+
+const handleSubmitRename = async (session) => {
+  if (editingSessionId.value !== session.id) return
+  const nextTitle = editingTitle.value.trim()
+  const currentTitle = (session.title || '').trim()
+  if (!nextTitle) {
+    ElMessage.warning('会话标题不能为空')
+    return
+  }
+  if (nextTitle === currentTitle) {
+    handleCancelRename()
+    return
+  }
+  editingSessionId.value = null
+  editingTitle.value = ''
+  await sessionStore.updateSessionTitle(session.id, nextTitle)
+  ElMessage.success('会话已重命名')
+}
+
+const handleRenameKeydown = (event, session) => {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    handleSubmitRename(session)
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    handleCancelRename()
   }
 }
 
@@ -143,7 +189,7 @@ const handleToggleSearch = () => {
 </script>
 
 <template>
-  <div class="app-sidebar" :class="{ 'sidebar-collapsed': collapsed }">
+  <div ref="sidebarEl" class="app-sidebar" :class="{ 'sidebar-collapsed': collapsed }">
     <div v-if="!collapsed" class="sidebar-top">
       <button class="sidebar-new-chat-btn" @click="handleNewChat">
         <el-icon><Plus /></el-icon>
@@ -175,11 +221,38 @@ const handleToggleSearch = () => {
             @click="handleSessionClick(session.id)"
           >
             <div class="session-item-content">
-              <div class="session-item-title">{{ session.title || '新对话' }}</div>
+              <input
+                v-if="editingSessionId === session.id"
+                v-model="editingTitle"
+                class="session-rename-input"
+                type="text"
+                maxlength="200"
+                aria-label="重命名会话"
+                @click.stop
+                @keydown="handleRenameKeydown($event, session)"
+                @blur="handleSubmitRename(session)"
+              />
+              <div v-else class="session-item-title">{{ session.title || '新对话' }}</div>
             </div>
-            <button class="session-delete-btn" @click.stop="handleDeleteSession(session.id)">
-              <el-icon :size="12"><Close /></el-icon>
-            </button>
+            <div class="session-actions">
+              <button
+                v-if="editingSessionId !== session.id"
+                class="session-action-btn session-rename-btn"
+                title="重命名"
+                aria-label="重命名会话"
+                @click.stop="handleStartRename(session)"
+              >
+                <el-icon :size="12"><EditPen /></el-icon>
+              </button>
+              <button
+                class="session-action-btn session-delete-btn"
+                title="删除会话"
+                aria-label="删除会话"
+                @click.stop="handleDeleteSession(session.id)"
+              >
+                <el-icon :size="12"><Close /></el-icon>
+              </button>
+            </div>
           </div>
         </div>
       </template>
@@ -355,7 +428,28 @@ v-for="item in menuItems" :key="item.index"
   line-height: 1.4;
 }
 
-.session-delete-btn {
+.session-rename-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: 1px solid var(--el-color-primary);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 20%, transparent);
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.session-action-btn {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -371,8 +465,13 @@ v-for="item in menuItems" :key="item.index"
   flex-shrink: 0;
 }
 
-.session-item:hover .session-delete-btn {
+.session-item:hover .session-action-btn {
   opacity: 1;
+}
+
+.session-rename-btn:hover {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
 }
 
 .session-delete-btn:hover {

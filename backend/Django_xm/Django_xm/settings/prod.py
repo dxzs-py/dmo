@@ -63,7 +63,7 @@ REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {
     "research": "5/min",
     "knowledge": "60/min",
     "learning": "10/min",
-    "sensitive": "5/min",
+    "sensitive": "20/min",
     "snapshot": "120/min",
     "meta": "60/min",
 }
