@@ -546,6 +546,11 @@ class IndexManager:
             except Exception as e:
                 logger.warning(f"overwrite 模式：删除旧索引失败: {e}")
 
+        if not is_overwrite:
+            # 新建/重建（无旧后端）也先进入 BUILDING，保证空元数据→READY 不触发
+            # IndexMetadata 非法状态转换（empty/error → ready 不在状态机允许迁移内）
+            self._set_index_status(name, effective_store_type, "building")
+
         logger.info(f"创建索引: {name}，文档数量: {len(documents) if documents else 0}")
 
         try:

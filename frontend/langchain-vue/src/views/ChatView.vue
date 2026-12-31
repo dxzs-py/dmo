@@ -327,6 +327,10 @@ watchDebounced(
       // 取消订阅旧会话的 WebSocket 事件
       unsubscribeFromSessionEvents()
       if (newId) {
+        const activeSession = sessionStore.sessions.find((s) => s.id === newId)
+        if (activeSession?.mode && chatStore.currentMode !== activeSession.mode) {
+          chatStore.currentMode = activeSession.mode
+        }
         await loadSessionAttachments(newId)
         // 切换会话时恢复该会话的待审批状态
         approvalStore.restoreFromSession(newId)

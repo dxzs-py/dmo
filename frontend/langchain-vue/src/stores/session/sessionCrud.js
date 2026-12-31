@@ -156,24 +156,22 @@ export const createSessionCrudSlice = (sessionList, runtimeDeps) => {
 
   const updateSession = (sessionId, updates) => {
     const index = sessions.value.findIndex(s => s.id === sessionId)
-    if (index !== -1) {
-      sessions.value[index] = {
-        ...sessions.value[index],
-        ...updates,
-        updatedAt: Date.now(),
-      }
-
-      if (userStore.isLoggedIn && updates.title) {
-        chatAPI.updateSession(sessionId, { title: updates.title }).catch(error => {
-          logger.error('Failed to update session on backend:', error)
-        })
-      }
+    if (index === -1) return Promise.resolve()
+    sessions.value[index] = {
+      ...sessions.value[index],
+      ...updates,
+      updatedAt: Date.now(),
     }
+
+    if (userStore.isLoggedIn && updates.title) {
+      return chatAPI.updateSession(sessionId, { title: updates.title }).catch(error => {
+        logger.error('Failed to update session on backend:', error)
+      })
+    }
+    return Promise.resolve()
   }
 
-  const updateSessionTitle = (sessionId, title) => {
-    updateSession(sessionId, { title })
-  }
+  const updateSessionTitle = (sessionId, title) => updateSession(sessionId, { title })
 
   /**
    * 插入或更新会话（实时同步用）

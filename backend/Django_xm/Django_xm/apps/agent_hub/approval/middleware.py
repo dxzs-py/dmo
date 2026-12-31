@@ -55,6 +55,21 @@ from .step_gate import resolve_tool_policy
 logger = logging.getLogger(__name__)
 
 
+def _build_rejection_feedback_message(tool_name: str, operation_desc: str) -> str:
+    """构造拒绝审批后返回给模型的 error ToolMessage 内容。
+
+    对齐主流 HITL（LangChain reject feedback / OpenAI Agents SDK rejection_message）：
+    拒绝结果作为错误反馈交回模型以继续运行，但明确禁止重复调用或绕过拒绝，
+    避免模型自行换参数/等价工具重试被拒操作。
+    """
+    return (
+        f"用户已拒绝执行工具 {tool_name}（操作内容: {operation_desc}）。"
+        f"该工具未被执行。请勿重复调用该工具，也不要通过调整参数或改用等价工具绕过用户的拒绝。"
+        f"请基于已有信息继续回答，或提供不依赖该操作的说明；"
+        f"如确需该操作，请向用户说明原因并等待用户明确指示后再重新发起请求。"
+    )
+
+
 def apply_skill_allowed_tools(
     risk_level: RiskLevel, tool_name: str, skill_allowed_tools: list[str] | tuple[str, ...]
 ) -> RiskLevel:
@@ -833,11 +848,7 @@ class ApprovalMiddleware(AgentMiddleware):
                     _operation_desc = _policy.build_operation_desc(args) if _policy else str(args)
                     pre_decided_messages.append(
                         ToolMessage(
-                            content=(
-                                f"用户已拒绝执行工具 {tool_name}（操作内容: {_operation_desc}）。"
-                                f"该工具未被执行，请勿重复调用相同参数。"
-                                f"请根据用户意图尝试其他方法、调整参数重新请求，或询问用户是否需要其他帮助。"
-                            ),
+                            content=_build_rejection_feedback_message(tool_name, _operation_desc),
                             tool_call_id=tc_id,
                             name=tool_name,
                             status="error",
@@ -1132,11 +1143,7 @@ class ApprovalMiddleware(AgentMiddleware):
                     operation_desc = policy.build_operation_desc(args) if policy else str(args)
                     artificial_messages.append(
                         ToolMessage(
-                            content=(
-                                f"用户已拒绝执行工具 {tool_name}（操作内容: {operation_desc}）。"
-                                f"该工具未被执行，请勿重复调用相同参数。"
-                                f"请根据用户意图尝试其他方法、调整参数重新请求，或询问用户是否需要其他帮助。"
-                            ),
+                            content=_build_rejection_feedback_message(tool_name, operation_desc),
                             tool_call_id=tc_id,
                             name=tool_name,
                             status="error",

@@ -343,7 +343,7 @@ export const useChatStore = defineStore('chat', () => {
         const lastMsg = finalMessages[finalMessages.length - 1]
         if (lastMsg?.content) {
           const title = lastMsg.content.slice(0, 30) + (lastMsg.content.length > 30 ? '...' : '')
-          sessionStore.updateSessionTitle(sessionId, title)
+          await sessionStore.updateSessionTitle(sessionId, title)
         }
       }
 

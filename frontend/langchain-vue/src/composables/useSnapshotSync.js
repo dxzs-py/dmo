@@ -439,6 +439,16 @@ function createSnapshotSyncInstance({ kind, id }) {
       // 入站已转换：快照响应经 axios 拦截器统一 toCamelCase，此处不再二次转换
       const converted = data
 
+      // 校对会话标题（首条消息生成标题后 PATCH 落库，其他浏览器经快照同步兜底）
+      if (typeof converted.sessionTitle === 'string' && converted.sessionTitle) {
+        const localSession = sessionStore.sessions.find(s => s.id === id)
+        const localTitle = localSession?.title || ''
+        const isDefaultSnapshotTitle = converted.sessionTitle.startsWith('新对话')
+        if (!isDefaultSnapshotTitle || !localTitle || localTitle.startsWith('新对话')) {
+          sessionStore.updateSessionFields(id, { title: converted.sessionTitle })
+        }
+      }
+
       // 校对消息（converted.messages 可选）
       if (converted.messages !== undefined) {
         _reconcileMessages(sessionStore, converted.messages)
